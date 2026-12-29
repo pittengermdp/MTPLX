@@ -212,7 +212,7 @@ impl Telemetry {
         Some(!request.cancel.swap(true, Ordering::Relaxed))
     }
 
-    fn active(&self) -> usize {
+    pub(crate) fn active(&self) -> usize {
         lock(&self.inner).in_flight.len()
     }
 }
@@ -653,12 +653,41 @@ fn profile(state: &AppState) -> Value {
 
 fn memory(state: &AppState) -> Value {
     let status = state.backend.status();
-    json!({
-        "ok": status.mlx_active_bytes.is_some(),
-        "active_memory_bytes": status.mlx_active_bytes,
-        "peak_memory_bytes": status.mlx_peak_bytes,
-        "error": status.mlx_active_bytes.is_none().then_some("the engine reports no memory figures yet"),
-    })
+    let plan = memory_plan_typed(state);
+    let weights = if plan.available {
+        plan.model_weights_bytes
+    } else {
+        0
+    };
+    let bank_bytes = status.session_bank.as_ref().map_or(0, |bank| bank.bytes);
+    let attribution = crate::memory_footprint::memory_attribution(
+        status
+            .mlx_active_bytes
+            .map(|bytes| u64::try_from(bytes).unwrap_or(u64::MAX)),
+        status
+            .mlx_cache_bytes
+            .map(|bytes| u64::try_from(bytes).unwrap_or(u64::MAX)),
+        weights,
+        bank_bytes,
+        mtplx_thermal::os_memory::phys_footprint_bytes(None),
+    );
+    let mut body = Map::new();
+    body.insert("ok".into(), json!(status.mlx_active_bytes.is_some()));
+    body.insert("active_memory_bytes".into(), json!(status.mlx_active_bytes));
+    body.insert("cache_memory_bytes".into(), json!(status.mlx_cache_bytes));
+    body.insert("peak_memory_bytes".into(), json!(status.mlx_peak_bytes));
+    if status.mlx_active_bytes.is_none() {
+        body.insert(
+            "error".into(),
+            json!("the engine reports no memory figures yet"),
+        );
+    }
+    if let Some(fields) = attribution.as_object() {
+        for (key, value) in fields {
+            body.insert(key.clone(), value.clone());
+        }
+    }
+    Value::Object(body)
 }
 
 /// The machine-aware plan, exposed in Python's `MemoryPlan.to_dict` shape.
@@ -848,6 +877,8 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     body.insert("warmup".into(), warmup_receipt(&engine));
     body.insert("metal_memory_caps".into(), memory_caps_receipt(&engine));
     body.insert("memory_plan".into(), memory_plan(&state));
+    body.insert("allow_swap".into(), json!(false));
+    state.pressure.write_health_fields(&mut body);
     body.insert(
         "compute_mode".into(),
         json!(compute_mode::SERVED.wire_name()),
@@ -1074,6 +1105,15 @@ async fn snapshot(state: &AppState) -> Value {
         object.remove("last_prefix_diagnostic");
     }
     let telemetry = &state.telemetry;
+    let engine = state.backend.status();
+    let command_buffer = engine
+        .memory_caps
+        .as_ref()
+        .and_then(|caps| caps.command_buffer.as_ref())
+        .map_or_else(
+            || json!({"value_mb": null, "source": "unset"}),
+            |rule| serde_json::to_value(rule).unwrap_or(Value::Null),
+        );
     let window = context_window(state);
     let uptime = state.started.elapsed().as_secs_f64();
     let inner = lock(&telemetry.inner);
@@ -1126,13 +1166,14 @@ async fn snapshot(state: &AppState) -> Value {
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
     let thermal = thermal_sample.map_or(Value::Null, |sample| sample["thermal"].clone());
-    json!({
+    let mut body = json!({
         "ts": unix_seconds(),
         "uptime_s": uptime,
         "model_id": state.model_id,
         "profile": profile(state),
         "resolved_reasoning_effort": mtplx_pack::DEFAULT_EFFORT,
         "context_window": window,
+        "mlx_command_buffer_mb": command_buffer,
         "active_requests": in_flight.len(),
         "in_flight": in_flight,
         "latest": inner.recent.back(),
@@ -1159,12 +1200,17 @@ async fn snapshot(state: &AppState) -> Value {
         "session_bank": session_bank,
         "mem": memory(state),
         "memory_plan": memory_plan(state),
+        "allow_swap": false,
         "settings": crate::settings_view::current(state),
         "machine": telemetry.machine,
         "thermal": thermal,
         "thermal_when_s": thermal_when_s,
         "scheduler": state.backend.status().scheduler,
-    })
+    });
+    if let Some(object) = body.as_object_mut() {
+        state.pressure.write_fields(object);
+    }
+    body
 }
 
 /// The native snapshot behind [`telemetry`] and the local telemetry file.

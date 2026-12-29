@@ -131,6 +131,8 @@ struct FakeBank {
     hits: u64,
     /// Lookups that did not.
     misses: u64,
+    /// Entries a trim dropped.
+    evicted: u64,
 }
 
 impl FakeBank {
@@ -195,9 +197,10 @@ impl FakeBank {
         let entries = self.entries.iter().rev().cloned().collect();
         let stats = BankStats {
             entries: self.entries.len(),
-            bytes: self.entries.iter().map(|entry| entry.bytes).sum(),
+            bytes: self.bytes(),
             hits: self.hits,
             misses: self.misses,
+            evicted: self.evicted,
             ..BankStats::default()
         };
         let limits = BankLimits {
@@ -217,8 +220,16 @@ impl FakeBank {
         }
     }
 
+    /// The bytes the fake entries hold.
+    fn bytes(&self) -> u64 {
+        self.entries.iter().map(|entry| entry.bytes).sum()
+    }
+
     /// Run one admin command against the fake bank, as an engine without an
-    /// SSD tier does: it lists, clears the RAM side and refuses the archive.
+    /// SSD tier does: it lists, clears the RAM side, trims least-recently-used
+    /// entries and refuses the archive. The fake has no view of in-flight
+    /// sessions, so a trim protects none and answers with a successful cache
+    /// clear when asked, as its `ClearAll` does.
     fn command(&mut self, command: BankCommand) -> BankAnswer {
         match command {
             BankCommand::Report => BankAnswer::Report {
@@ -252,6 +263,47 @@ impl FakeBank {
                         live_decoding_count: 0,
                         peak_memory_reset: true,
                     },
+                }
+            }
+            BankCommand::Trim {
+                target_bytes,
+                reason,
+                clear_mlx_cache,
+            } => {
+                let bytes_before = self.bytes();
+                let mut entries = 0;
+                while self.bytes() > target_bytes {
+                    let Some(victim) = self
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .min_by(|(left_index, left), (right_index, right)| {
+                            left.last_access_unix_s
+                                .total_cmp(&right.last_access_unix_s)
+                                .then_with(|| right.bytes.cmp(&left.bytes))
+                                .then_with(|| left.created_unix_s.total_cmp(&right.created_unix_s))
+                                .then_with(|| left_index.cmp(right_index))
+                        })
+                        .map(|(index, _)| index)
+                    else {
+                        break;
+                    };
+                    self.entries.remove(victim);
+                    entries += 1;
+                }
+                self.evicted = self
+                    .evicted
+                    .saturating_add(u64::try_from(entries).unwrap_or(u64::MAX));
+                BankAnswer::Trimmed {
+                    reason,
+                    entries,
+                    bytes_before,
+                    bytes_after: self.bytes(),
+                    protected_entries: 0,
+                    ssd_writes_cancelled: 0,
+                    ssd_error: None,
+                    cache_cleared: clear_mlx_cache,
+                    cache_error: None,
                 }
             }
             BankCommand::ArchiveSsd => BankAnswer::Archived(Err("ssd_cache_disabled".to_owned())),
@@ -498,7 +550,7 @@ fn play(
 
 #[cfg(test)]
 mod tests {
-    use mtplx_engine::{BankAnswer, BankCommand, SessionOutcome};
+    use mtplx_engine::{BankAnswer, BankCommand, BankTrimReason, SessionOutcome};
 
     use super::{FAKE_BYTES_PER_TOKEN, FakeBank};
 
@@ -557,5 +609,90 @@ mod tests {
             bank.command(BankCommand::ArchiveSsd),
             BankAnswer::Archived(Err("ssd_cache_disabled".to_owned()))
         );
+    }
+
+    /// A trim drops least-recently-used entries until the fake bank fits the
+    /// target, reports the receipt, counts the eviction and mirrors a
+    /// requested MLX cache clear.
+    #[test]
+    fn fake_bank_trim_reports_the_receipt_and_clears_as_asked() {
+        let mut bank = FakeBank::default();
+        bank.record(&[1, 2, 3, 4], 4, &outcome("a", false), true);
+        bank.record(&[20, 21, 22], 1, &outcome("b", false), true);
+        bank.record(&[40, 41], 1, &outcome("c", false), true);
+        let a_bytes = 8 * FAKE_BYTES_PER_TOKEN;
+        let b_bytes = 4 * FAKE_BYTES_PER_TOKEN;
+        let c_bytes = 3 * FAKE_BYTES_PER_TOKEN;
+        let bytes_before = a_bytes + b_bytes + c_bytes;
+        let answer = bank.command(BankCommand::Trim {
+            target_bytes: bytes_before - a_bytes,
+            reason: BankTrimReason::MemoryPressureWarning,
+            clear_mlx_cache: true,
+        });
+        assert_eq!(
+            answer,
+            BankAnswer::Trimmed {
+                reason: BankTrimReason::MemoryPressureWarning,
+                entries: 1,
+                bytes_before,
+                bytes_after: b_bytes + c_bytes,
+                protected_entries: 0,
+                ssd_writes_cancelled: 0,
+                ssd_error: None,
+                cache_cleared: true,
+                cache_error: None,
+            }
+        );
+        let report = bank.report();
+        assert_eq!(report.entries.len(), 2);
+        assert_eq!(report.entries[0].session_id.as_deref(), Some("c"));
+        assert_eq!(report.entries[1].session_id.as_deref(), Some("b"));
+        assert_eq!(report.stats.bytes, b_bytes + c_bytes);
+        assert_eq!(report.stats.evicted, 1);
+
+        // Under target nothing goes, and a false clear flag stays false.
+        let answer = bank.command(BankCommand::Trim {
+            target_bytes: 1 << 30,
+            reason: BankTrimReason::DynamicCeiling,
+            clear_mlx_cache: false,
+        });
+        assert_eq!(
+            answer,
+            BankAnswer::Trimmed {
+                reason: BankTrimReason::DynamicCeiling,
+                entries: 0,
+                bytes_before: b_bytes + c_bytes,
+                bytes_after: b_bytes + c_bytes,
+                protected_entries: 0,
+                ssd_writes_cancelled: 0,
+                ssd_error: None,
+                cache_cleared: false,
+                cache_error: None,
+            }
+        );
+
+        // Target zero drops the rest.
+        let answer = bank.command(BankCommand::Trim {
+            target_bytes: 0,
+            reason: BankTrimReason::AllocationFailure,
+            clear_mlx_cache: false,
+        });
+        assert_eq!(
+            answer,
+            BankAnswer::Trimmed {
+                reason: BankTrimReason::AllocationFailure,
+                entries: 2,
+                bytes_before: b_bytes + c_bytes,
+                bytes_after: 0,
+                protected_entries: 0,
+                ssd_writes_cancelled: 0,
+                ssd_error: None,
+                cache_cleared: false,
+                cache_error: None,
+            }
+        );
+        let report = bank.report();
+        assert!(report.entries.is_empty());
+        assert_eq!(report.stats.evicted, 3);
     }
 }

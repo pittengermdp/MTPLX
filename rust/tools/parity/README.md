@@ -3799,3 +3799,66 @@ layout. The plan is reporting and bank-budgeting, not admission: Python's
 memory guard, prefill-pressure shedding and memory-priced refusal rules
 remain a separate port, as does `MTPLX_MEMORY_BUDGET` as a server flag. The
 planner is lossless-only because an S-Mode server is not served by this port.
+
+### Production parity, batch 9: the memory-pressure probe and guard (2026-12-28)
+
+Python's system memory probe is now in `mtplx-thermal`. `system_memory.rs`
+ports the whole of `mtplx/system_memory.py`: Mach `vm_statistics64` supply
+(free plus purgeable plus non-speculative file-backed pages), wired and
+compressor pages, swap usage, the memorystatus level, inactive/purgeable/
+speculative/internal breakdown and JSON shape; the guard and rehearsal
+switches; the RAM-tier floors with the sub-48-GiB ease-in; crash-guard and
+admission floors; the death signature (thrashing), compressor-full and
+compressor-runaway detectors; the retention window and compressor episode;
+pressure classification; inactive admission credit, effective supply and
+shortfall. `os_memory.rs` ports `phys_footprint_bytes` with the complete
+296-byte `RUSAGE_INFO_V4` layout check. The port covers 33 new probe tests
+and its numbers were checked differentially against the installed Python.
+
+The server now runs Python's `_MemoryPressureGuard`: a 10 s loop (2 s while
+the shared machine reads under system pressure) that combines macOS pressure,
+allocator pressure and whole-machine supply, with Python's precedence and
+`macos`/`allocator`/`unknown`/`system_available` source names. Allocator
+pressure counts MLX active plus cache against the Metal limit, raised by the
+host-memory overhang beyond the per-seat allowance; the allowance and
+footprint-floor arithmetic are in `memory_footprint.rs`. The decision core
+reproduces the warning busy-deferral, critical edge, 30 s flap spacing and
+120 s re-arm; the E2E tests replay all 19 Python decision sequences (124
+calls) from `memory-guard-vectors.json`. `/health` carries `memory_guard`;
+the dashboard snapshot adds `memory_pressure_level`, `memory_pressure_source`,
+`allocator_fraction`, `system_available_bytes`, the last eight
+`memory_guard_events`, `mlx_command_buffer_mb` from the engine's applied
+rule, and a `mem` block with cache memory and the Python attribution fields
+(weights, session bank, generation working set, physical footprint and host
+overhang).
+
+When the guard acts, WARNING trims the bank to half of what it holds (at
+most half its budget) and CRITICAL leaves only in-flight sessions, then
+clears MLX's recycled-buffer pool when the bank evicted or the level is
+critical. The new `BankCommand::Trim` carries the target, reason and cache
+flag; the engine hard-protects every session currently in `Serving.running`,
+evicts least-recently-used entries to the target, drops their payloads and
+cancels their queued SSD persistence (pending queue, staging and queued
+writer jobs), reporting entries and bytes before/after. A non-banked engine
+still honours the cache clear at critical. Bank, engine and canned-backend
+tests pin the LRU/protection rules, SSD cancellation and the guard's exact
+report/trim command sequence for WARNING and CRITICAL.
+
+The audit in `memory-pressure.md` maps the rest of Python's stack and
+`memory-guard-vectors.json` holds the generated vectors. This batch is the
+probe, decision core, reporting and bank shrinking: Python's dynamic bank
+ceiling (activity-pin touch and protected-active shrink), sustained-critical
+abort arming and the request-side abort checks, allocation-failure and
+resource-count sheds, prefill admission (geometry, growth pricing, width
+narrowing and its reclamation ladder), the per-chunk prefill guard and
+memory-priced refusal (507) remain to port. `MTPLX_MEMORY_BUDGET` and the
+plan-shaped default context window are also still missing, and native
+telemetry remains schema 2 without the pressure fields, so the dashboard
+shows them only through the JSON snapshot and `/health` until the next
+schema.
+
+Regression evidence for this batch: 144 `mtplx-thermal` library tests, 75
+bank tests, 115 engine tests (plus its integration suites), 161 server
+library tests and 7 contract tests, 165 CLI unit tests and all other CLI
+suites, with the workspace formatter and the existing clippy/filter checks
+run on the touched crates.

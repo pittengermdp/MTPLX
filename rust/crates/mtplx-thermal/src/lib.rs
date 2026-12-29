@@ -28,6 +28,12 @@
 //! and fans), [`machine`] (model, chassis, battery and power modes) and
 //! [`thermal_pressure`] (the kernel's pressure level); their system calls
 //! live in the private `iokit` module.
+//!
+//! [`system_memory`] is the kernel memory probe and guard arithmetic: the
+//! supply from `host_statistics64`, the admission and crash-guard floors, the
+//! death signature and compressor lines, and the Law-5 inactive credit.
+//! [`os_memory`] reads the process's real physical footprint from
+//! `RUSAGE_INFO_V4`.
 
 pub mod audit;
 pub mod control;
@@ -41,6 +47,7 @@ pub mod machine;
 pub mod marker;
 pub mod max_session;
 pub mod modes;
+pub mod os_memory;
 pub mod overdrive;
 pub mod power_mode;
 pub mod probe;
@@ -50,6 +57,7 @@ pub mod smart;
 pub mod socket;
 pub mod status;
 pub mod sudoers;
+pub mod system_memory;
 pub mod telemetry;
 pub mod thermal_pressure;
 pub mod verified;

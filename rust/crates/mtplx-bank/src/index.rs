@@ -8,7 +8,7 @@
 //! ([`Grid`]), since only there is a restored state bit-identical to a cold
 //! one.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::spans::{PrefillWidth, RanPlan, ends_agree_through, ran_at, ran_spans, spans};
@@ -259,7 +259,10 @@ pub enum Decision {
 pub struct Evicted {
     /// The entry.
     pub id: EntryId,
-    /// `session_entry_retention`, `evicted` or `idle_ttl_expired`.
+    /// `session_entry_retention`, `evicted`, `idle_ttl_expired`, or a
+    /// memory-pressure reason (`memory_pressure_warning`,
+    /// `memory_pressure_critical`, `allocation_failure`,
+    /// `resource_count_failure`, `dynamic_ceiling`).
     pub reason: &'static str,
 }
 
@@ -714,6 +717,67 @@ impl Index {
             self.evict(id, "idle_ttl_expired", &mut removed);
         }
         removed
+    }
+
+    /// Evict least-recently-used entries until the entries hold at most
+    /// `target_bytes`, never taking an entry whose session is in
+    /// `protect_sessions`. Returns the entries removed (in victim order) and
+    /// how many entries were left because their session was protected; the
+    /// index may stay above `target_bytes` when every remaining entry is
+    /// protected.
+    ///
+    /// Victims go least recently accessed first, then larger bytes, then
+    /// oldest created, then lowest id. Each removal is recorded with
+    /// `reason`, so a prompt continuing an evicted entry still reports
+    /// [`MissReason::Evicted`].
+    pub fn trim_to_bytes(
+        &mut self,
+        target_bytes: u64,
+        reason: &'static str,
+        protect_sessions: &BTreeSet<String>,
+    ) -> (Vec<Evicted>, usize) {
+        let protected = self
+            .entries
+            .values()
+            .filter(|stored| {
+                stored
+                    .info
+                    .session_id
+                    .as_deref()
+                    .is_some_and(|session| protect_sessions.contains(session))
+            })
+            .count();
+        let mut removed = Vec::new();
+        while self.bytes() > target_bytes {
+            let Some(victim) = self
+                .entries
+                .iter()
+                .filter(|(_, stored)| {
+                    !stored
+                        .info
+                        .session_id
+                        .as_deref()
+                        .is_some_and(|session| protect_sessions.contains(session))
+                })
+                .min_by_key(|(id, stored)| {
+                    (
+                        stored.last_access,
+                        std::cmp::Reverse(stored.info.bytes),
+                        stored.created,
+                        **id,
+                    )
+                })
+                .map(|(id, _)| *id)
+            else {
+                break;
+            };
+            let before = self.entries.len();
+            self.evict(victim, reason, &mut removed);
+            if self.entries.len() >= before {
+                break;
+            }
+        }
+        (removed, protected)
     }
 
     fn evict(&mut self, id: EntryId, reason: &'static str, removed: &mut Vec<Evicted>) {
@@ -1265,6 +1329,184 @@ mod tests {
             index.lookup(&ids(1..=12), &base(), GRID, now + Duration::from_secs(2)),
             Decision::Miss(MissReason::Evicted)
         );
+    }
+
+    #[test]
+    fn trim_evicts_least_recently_used_until_target() {
+        let mut index = Index::new(config());
+        let start = Instant::now();
+        let mut a = entry(ids(1..=10), 10, &[8]);
+        a.bytes = 40;
+        let mut b = entry(ids(20..=30), 11, &[8]);
+        b.bytes = 30;
+        let mut c = entry(ids(40..=50), 11, &[8]);
+        c.bytes = 30;
+        let (a, _) = index.insert(a, start).expect("insert");
+        let (b, _) = index
+            .insert(b, start + Duration::from_secs(1))
+            .expect("insert");
+        let (c, _) = index
+            .insert(c, start + Duration::from_secs(2))
+            .expect("insert");
+        assert_eq!(index.bytes(), 100);
+        let (removed, protected) =
+            index.trim_to_bytes(50, "memory_pressure_critical", &BTreeSet::new());
+        assert_eq!(
+            removed,
+            vec![
+                Evicted {
+                    id: a,
+                    reason: "memory_pressure_critical",
+                },
+                Evicted {
+                    id: b,
+                    reason: "memory_pressure_critical",
+                },
+            ]
+        );
+        assert_eq!(protected, 0);
+        assert_eq!(index.ids(), vec![c]);
+        assert_eq!(index.bytes(), 30);
+        assert_eq!(index.get(a), None);
+        // A prompt that would have continued the evicted entry reports the
+        // eviction, as a budget eviction does.
+        assert_eq!(
+            index.lookup(&ids(1..=12), &base(), GRID, start + Duration::from_secs(3)),
+            Decision::Miss(MissReason::Evicted)
+        );
+    }
+
+    #[test]
+    fn trim_stops_above_target_when_remaining_are_protected() {
+        let mut index = Index::new(config());
+        let start = Instant::now();
+        let mut busy = entry(ids(1..=10), 10, &[8]);
+        busy.session_id = Some("busy".into());
+        busy.bytes = 40;
+        let mut also_busy = entry(ids(20..=30), 11, &[8]);
+        also_busy.session_id = Some("busy-two".into());
+        also_busy.bytes = 40;
+        let mut idle = entry(ids(40..=50), 11, &[8]);
+        idle.session_id = Some("idle".into());
+        idle.bytes = 40;
+        let (busy, _) = index.insert(busy, start).expect("insert");
+        let (also_busy, _) = index
+            .insert(also_busy, start + Duration::from_secs(1))
+            .expect("insert");
+        let (idle, _) = index
+            .insert(idle, start + Duration::from_secs(2))
+            .expect("insert");
+        let protect = BTreeSet::from(["busy".to_owned(), "busy-two".to_owned()]);
+        let (removed, protected) = index.trim_to_bytes(0, "memory_pressure_warning", &protect);
+        assert_eq!(
+            removed,
+            vec![Evicted {
+                id: idle,
+                reason: "memory_pressure_warning",
+            }]
+        );
+        assert_eq!(protected, 2);
+        assert_eq!(index.ids(), vec![busy, also_busy]);
+        assert_eq!(index.bytes(), 80);
+        assert!(index.get(busy).is_some());
+        assert!(index.get(also_busy).is_some());
+        assert_eq!(index.get(idle), None);
+    }
+
+    #[test]
+    fn trim_tie_breaks_larger_bytes_then_created_then_id() {
+        let now = Instant::now();
+
+        // Same last access and creation: the larger entry goes first.
+        let mut index = Index::new(config());
+        let mut small = entry(ids(1..=10), 10, &[8]);
+        small.bytes = 10;
+        let mut large = entry(ids(20..=30), 11, &[8]);
+        large.bytes = 30;
+        let (small, _) = index.insert(small, now).expect("insert");
+        let (large, _) = index.insert(large, now).expect("insert");
+        assert_eq!(index.bytes(), 40);
+        let (removed, _) = index.trim_to_bytes(10, "allocation_failure", &BTreeSet::new());
+        assert_eq!(
+            removed,
+            vec![Evicted {
+                id: large,
+                reason: "allocation_failure",
+            }]
+        );
+        assert_eq!(index.ids(), vec![small]);
+
+        // Same last access and bytes, different creation: the older entry goes
+        // first. A lookup stamps both with the same access time.
+        let mut index = Index::new(config());
+        let start = Instant::now();
+        let mut first = entry(ids(1..=10), 10, &[8]);
+        first.plans = vec![(8, FOUR)];
+        let mut second = entry(ids(20..=30), 11, &[8]);
+        second.plans = vec![(8, FOUR)];
+        let (first, _) = index.insert(first, start).expect("insert");
+        let (second, _) = index
+            .insert(second, start + Duration::from_secs(1))
+            .expect("insert");
+        let touched = start + Duration::from_secs(5);
+        assert!(matches!(
+            index.lookup(&ids(1..=12), &base(), GRID, touched),
+            Decision::Hit { id, .. } if id == first
+        ));
+        assert!(matches!(
+            index.lookup(&ids(20..=32), &base(), GRID, touched),
+            Decision::Hit { id, .. } if id == second
+        ));
+        assert_eq!(index.times(first), Some((start, touched)));
+        assert_eq!(
+            index.times(second),
+            Some((start + Duration::from_secs(1), touched))
+        );
+        let (removed, _) = index.trim_to_bytes(10, "allocation_failure", &BTreeSet::new());
+        assert_eq!(
+            removed,
+            vec![Evicted {
+                id: first,
+                reason: "allocation_failure",
+            }]
+        );
+        assert_eq!(index.ids(), vec![second]);
+
+        // Same last access, bytes and creation: the lower id goes first.
+        let mut index = Index::new(config());
+        let (low, _) = index
+            .insert(entry(ids(1..=10), 10, &[8]), now)
+            .expect("insert");
+        let (high, _) = index
+            .insert(entry(ids(20..=30), 11, &[8]), now)
+            .expect("insert");
+        let (removed, _) = index.trim_to_bytes(10, "allocation_failure", &BTreeSet::new());
+        assert_eq!(
+            removed,
+            vec![Evicted {
+                id: low,
+                reason: "allocation_failure",
+            }]
+        );
+        assert_eq!(index.ids(), vec![high]);
+    }
+
+    #[test]
+    fn trim_is_a_no_op_under_target() {
+        let mut index = Index::new(config());
+        let now = Instant::now();
+        let mut busy = entry(ids(1..=10), 10, &[8]);
+        busy.session_id = Some("busy".into());
+        let (busy, _) = index.insert(busy, now).expect("insert");
+        let (idle, _) = index
+            .insert(entry(ids(20..=30), 11, &[8]), now)
+            .expect("insert");
+        let protect = BTreeSet::from(["busy".to_owned()]);
+        let (removed, protected) = index.trim_to_bytes(1000, "dynamic_ceiling", &protect);
+        assert!(removed.is_empty());
+        assert_eq!(protected, 1);
+        assert_eq!(index.ids(), vec![busy, idle]);
+        assert_eq!(index.bytes(), 20);
     }
 
     #[test]

@@ -11,7 +11,7 @@
 
 mod admin;
 pub use admin::{SsdAdmin, SsdArchived, SsdDescription};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -103,6 +103,7 @@ pub struct SsdStats {
 
 /// One entry for the writer.
 pub(crate) struct SsdJob {
+    id: EntryId,
     session: Option<String>,
     meta: EntryMeta,
     tensors: Vec<TensorBytes>,
@@ -121,6 +122,7 @@ impl Job for SsdJob {
 
 /// An entry being turned into bytes.
 struct Staging {
+    id: EntryId,
     session: Option<String>,
     meta: EntryMeta,
     todo: Vec<NamedArray>,
@@ -229,6 +231,7 @@ impl Cold {
                 match staged_arrays(engine, info, payload) {
                     Ok(todo) => {
                         self.staging = Some(Staging {
+                            id,
                             session,
                             meta: EntryMeta {
                                 tokens: info.tokens.clone(),
@@ -269,12 +272,41 @@ impl Cold {
         if let Some(staging) = self.staging.take() {
             self.staged += 1;
             self.writer.submit(SsdJob {
+                id: staging.id,
                 session: staging.session,
                 meta: staging.meta,
                 tensors: staging.done,
                 bytes: staging.bytes,
             });
         }
+    }
+
+    /// Drop every queued write for the entries in `removed`: the pending
+    /// entries, the one being staged and the writer's queued jobs. Returns
+    /// how many writes went. A job the writer is already writing is not
+    /// queued and finishes, as a running encode does in Python; the store's
+    /// published entries are untouched either way.
+    pub(crate) fn cancel_entries(&mut self, removed: &BTreeSet<EntryId>) -> usize {
+        if removed.is_empty() {
+            return 0;
+        }
+        let queued = self
+            .pending
+            .iter()
+            .filter(|(id, _)| removed.contains(id))
+            .count();
+        self.pending.retain(|(id, _)| !removed.contains(id));
+        let staging = if self
+            .staging
+            .as_ref()
+            .is_some_and(|staging| removed.contains(&staging.id))
+        {
+            self.staging = None;
+            1
+        } else {
+            0
+        };
+        queued + staging + self.writer.cancel(|job| removed.contains(&job.id))
     }
 
     /// Count and skip an entry shorter than the tier's minimum prefix;
@@ -624,6 +656,69 @@ mod tests {
         let stats = cold.stats();
         assert_eq!(stats.skipped_short, 2);
         assert_eq!(stats.min_prefix_tokens, 512);
+        drop(cold);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn meta() -> EntryMeta {
+        EntryMeta {
+            tokens: vec![1, 2],
+            prompt_len: 2,
+            checkpoints: vec![1],
+            inexact: Vec::new(),
+            plans: Vec::new(),
+            identity: Identity::new(),
+            session_id: Some("queued".to_owned()),
+        }
+    }
+
+    #[test]
+    fn cancel_entries_drops_pending_staging_and_queued_writer_jobs() {
+        let dir = std::env::temp_dir().join(format!(
+            "mtplx-engine-ssd-cancel-entries-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let options = SsdOptions {
+            dir: dir.clone(),
+            write_only: false,
+            min_prefix_tokens: 1,
+        };
+        let mut cold = Cold::open(&options, 8 << 30).expect("the SSD tier opens");
+        // Busy keeps the writer from taking its job before it is cancelled.
+        cold.set_busy(true);
+        cold.queue(EntryId(1), Some("pending".to_owned()));
+        cold.queue(EntryId(4), Some("kept".to_owned()));
+        cold.staging = Some(Staging {
+            id: EntryId(2),
+            session: Some("staging".to_owned()),
+            meta: meta(),
+            todo: Vec::new(),
+            done: Vec::new(),
+            bytes: 0,
+        });
+        assert_eq!(
+            cold.writer.submit(SsdJob {
+                id: EntryId(3),
+                session: Some("writing".to_owned()),
+                meta: meta(),
+                tensors: Vec::new(),
+                bytes: 0,
+            }),
+            mtplx_bank::SubmitOutcome::Queued
+        );
+        // Entry 4's pending write and entry 1's pending write, plus staging.
+        assert_eq!(cold.stats().pending, 3);
+        assert_eq!(cold.writer.stats().queued, 1);
+        let removed = BTreeSet::from([EntryId(1), EntryId(2), EntryId(3)]);
+        assert_eq!(cold.cancel_entries(&removed), 3);
+        assert_eq!(cold.cancel_entries(&removed), 0);
+        assert!(cold.staging.is_none());
+        assert!(cold.has_work());
+        assert_eq!(cold.stats().pending, 1);
+        assert_eq!(cold.writer.stats().queued, 0);
+        assert_eq!(cold.cancel_all(), 1);
+        assert!(!cold.has_work());
         drop(cold);
         let _ = std::fs::remove_dir_all(&dir);
     }

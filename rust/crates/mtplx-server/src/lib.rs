@@ -25,6 +25,8 @@ mod guard;
 mod http;
 mod info;
 mod logprobs;
+mod memory_footprint;
+mod memory_guard;
 mod messages;
 mod models;
 pub mod origin;
@@ -104,6 +106,8 @@ pub struct AppState {
     vision: Option<vision::Vision>,
     /// The launch's tool prompt mode: `hybrid`, `native` or `compact`.
     tool_prompt_mode: RwLock<String>,
+    /// The memory-pressure guard's readings, actions and health.
+    pressure: memory_guard::PressureState,
 }
 
 impl AppState {
@@ -217,6 +221,7 @@ impl AppState {
                     .filter(|mode| matches!(mode.as_str(), "hybrid" | "native" | "compact"))
                     .unwrap_or_else(|| "hybrid".to_owned()),
             ),
+            pressure: memory_guard::PressureState::new(),
         }))
     }
 
@@ -505,12 +510,21 @@ pub async fn serve(
         starting.start_overdrive();
     })
     .await;
+    let pressure_guard = memory_guard::memory_pressure_guard_enabled().then(|| {
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let guarded = Arc::clone(&state);
+        (stop, tokio::spawn(memory_guard::run(guarded, stopped)))
+    });
     let served = axum::serve(
         listener,
         router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown)
     .await;
+    if let Some((stop, task)) = pressure_guard {
+        let _ = stop.send(true);
+        let _ = task.await;
+    }
     // Stop the smart fan worker so no boost starts after the last request;
     // the exit cleanups give boosted fans back.
     let _ = tokio::task::spawn_blocking(move || {

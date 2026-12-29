@@ -21,8 +21,8 @@ use mtplx_mlx::mlx_rs;
 use mtplx_vision::keys::image_safe_restore_len;
 
 use crate::bank::{
-    Bank, BankOptions, BankReport, BankStats, LastLookup, Needs, RamCleared, SessionKey,
-    SessionOutcome, key_images,
+    Bank, BankOptions, BankReport, BankStats, BankTrimReason, LastLookup, Needs, RamCleared,
+    SessionKey, SessionOutcome, key_images,
 };
 use crate::lane::Banking;
 use crate::memory;
@@ -165,6 +165,9 @@ pub struct EngineStatus {
     /// Bytes MLX holds in arrays now.
     #[serde(default)]
     pub mlx_active_bytes: Option<usize>,
+    /// Bytes MLX's allocator holds in its recycled-buffer pool now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mlx_cache_bytes: Option<usize>,
     /// The most bytes MLX has held since start.
     #[serde(default)]
     pub mlx_peak_bytes: Option<usize>,
@@ -230,6 +233,19 @@ pub enum BankCommand {
     ClearSession(String),
     /// Clear every entry, and the MLX cache with them.
     ClearAll,
+    /// Give memory back: evict least-recently-used entries until the bank
+    /// holds at most `target_bytes`, leaving entries of currently generating
+    /// sessions in RAM. Mirrors Python's `SessionBank.shrink_to_bytes`.
+    Trim {
+        /// Bytes the bank should hold at most; it may stay above this when
+        /// every remaining entry belongs to a running session.
+        target_bytes: u64,
+        /// Why the trim was asked for, recorded in the eviction log and
+        /// receipt.
+        reason: BankTrimReason,
+        /// Clear MLX's recycled-buffer cache after the trim.
+        clear_mlx_cache: bool,
+    },
     /// Move the SSD store aside and start an empty one.
     ArchiveSsd,
 }
@@ -280,6 +296,29 @@ pub enum BankAnswer {
         ssd_writes_cancelled: usize,
         /// What clearing the MLX cache did.
         mlx_cache: MlxCacheCleanup,
+    },
+    /// The bank gave memory back; the receipt says what it dropped.
+    Trimmed {
+        /// Why the bank was trimmed.
+        reason: BankTrimReason,
+        /// Entries dropped from RAM.
+        entries: usize,
+        /// Bytes the bank held before the trim.
+        bytes_before: u64,
+        /// Bytes the bank holds after the trim.
+        bytes_after: u64,
+        /// Entries left in RAM because their session was generating.
+        protected_entries: usize,
+        /// Queued SSD writes cancelled for the dropped entries.
+        ssd_writes_cancelled: usize,
+        /// Why the SSD tier could not cancel a queued write, when it could
+        /// not; the tier's in-memory queue cancellation cannot fail, so this
+        /// is `None`.
+        ssd_error: Option<String>,
+        /// Whether MLX's recycled-buffer cache was cleared.
+        cache_cleared: bool,
+        /// Why clearing the MLX cache failed, when it did.
+        cache_error: Option<String>,
     },
     /// Where the SSD store went, or why it could not.
     Archived(std::result::Result<SsdArchived, String>),
@@ -612,6 +651,7 @@ impl EngineHandle {
             context_limit: None,
             prefill_width: None,
             mlx_active_bytes: None,
+            mlx_cache_bytes: None,
             mlx_peak_bytes: None,
             vision_resident_bytes: None,
             mtp_depth: None,
@@ -722,6 +762,7 @@ impl EngineHandle {
             Err(poisoned) => poisoned.into_inner().clone(),
         };
         status.mlx_active_bytes = mlx_rs::memory::active_memory().ok();
+        status.mlx_cache_bytes = mlx_rs::memory::cache_memory().ok();
         status.mlx_peak_bytes = mlx_rs::memory::peak_memory().ok();
         status
     }
@@ -1190,8 +1231,52 @@ impl<'a> Serving<'a> {
     fn bank_command(&mut self, command: BankCommand) -> BankWork {
         let last_lookup = self.last_lookup.clone();
         let live = self.running.len();
+        // A trim never evicts a conversation that is generating: its entries
+        // are what its next turn restores from, and a lease's entry holds the
+        // cache the request is writing (Python's `_in_flight_session_ids`).
+        let protected: BTreeSet<String> = if matches!(&command, BankCommand::Trim { .. }) {
+            self.running
+                .values()
+                .filter_map(|running| running.session.as_ref())
+                .map(|(_, outcome)| outcome.session_id.clone())
+                .filter(|session| !session.is_empty())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        let clear_cache = |clear_mlx_cache: bool| -> (bool, Option<String>) {
+            if !clear_mlx_cache {
+                return (false, None);
+            }
+            match mlx_rs::memory::clear_cache() {
+                Ok(()) => (true, None),
+                Err(error) => (false, Some(error.to_string())),
+            }
+        };
         let Some(bank) = self.bank.as_mut() else {
-            return BankWork::Done(BankAnswer::NoBank);
+            return match command {
+                // With no bank to trim, a critical-pressure trim still clears
+                // the MLX cache, as Python's memory-pressure loop does.
+                BankCommand::Trim {
+                    reason,
+                    clear_mlx_cache,
+                    ..
+                } => {
+                    let (cache_cleared, cache_error) = clear_cache(clear_mlx_cache);
+                    BankWork::Done(BankAnswer::Trimmed {
+                        reason,
+                        entries: 0,
+                        bytes_before: 0,
+                        bytes_after: 0,
+                        protected_entries: 0,
+                        ssd_writes_cancelled: 0,
+                        ssd_error: None,
+                        cache_cleared,
+                        cache_error,
+                    })
+                }
+                _ => BankWork::Done(BankAnswer::NoBank),
+            };
         };
         match command {
             BankCommand::Report => {
@@ -1211,6 +1296,25 @@ impl<'a> Serving<'a> {
                     ram_entries: ram.entries,
                     ssd_writes_cancelled: ram.ssd_writes_cancelled,
                     mlx_cache: clear_mlx_cache(live),
+                })
+            }
+            BankCommand::Trim {
+                target_bytes,
+                reason,
+                clear_mlx_cache,
+            } => {
+                let receipt = bank.trim_to_bytes(target_bytes, reason, &protected);
+                let (cache_cleared, cache_error) = clear_cache(clear_mlx_cache);
+                BankWork::Done(BankAnswer::Trimmed {
+                    reason,
+                    entries: receipt.entries,
+                    bytes_before: receipt.bytes_before,
+                    bytes_after: receipt.bytes_after,
+                    protected_entries: receipt.protected_entries,
+                    ssd_writes_cancelled: receipt.ssd_writes_cancelled,
+                    ssd_error: receipt.ssd_error,
+                    cache_cleared,
+                    cache_error,
                 })
             }
             BankCommand::ArchiveSsd => BankWork::Archive(bank.ssd_admin()),

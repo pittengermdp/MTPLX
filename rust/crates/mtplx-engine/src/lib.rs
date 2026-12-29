@@ -33,8 +33,8 @@ mod ssd;
 mod vision;
 
 pub use bank::{
-    BankEntryReport, BankLimits, BankOptions, BankReport, BankStats, EntryBytes, LastLookup,
-    RamCleared, SessionKey, SessionOutcome,
+    BankEntryReport, BankLimits, BankOptions, BankReport, BankStats, BankTrimReason,
+    BankTrimReceipt, EntryBytes, LastLookup, RamCleared, SessionKey, SessionOutcome,
 };
 pub use copy::{ContextCopy, CopyStats};
 pub use handle::{

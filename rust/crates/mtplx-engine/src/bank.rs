@@ -11,7 +11,7 @@
 
 mod admin;
 pub use admin::{BankEntryReport, BankLimits, BankReport, LastLookup, RamCleared};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
 use std::time::Instant;
@@ -169,7 +169,7 @@ pub struct BankStats {
     pub hits: u64,
     /// Lookups that did not.
     pub misses: u64,
-    /// Entries dropped by a budget or the idle time.
+    /// Entries dropped by a budget, the idle time or a memory-pressure trim.
     pub evicted: u64,
     /// The SSD tier, when it is on.
     #[serde(default)]
@@ -180,6 +180,59 @@ pub struct BankStats {
     /// What the last committed entry holds.
     #[serde(default)]
     pub last_entry: Option<EntryBytes>,
+}
+
+/// Why the engine's memory guard trimmed the session bank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BankTrimReason {
+    /// A memory-pressure warning: the bank gives half its budget back.
+    MemoryPressureWarning,
+    /// Critical memory pressure: the bank gives every unprotected entry back.
+    MemoryPressureCritical,
+    /// An allocation failed: the retry should find room.
+    AllocationFailure,
+    /// Metal's live-buffer limit refused an allocation: idle conversations go.
+    ResourceCountFailure,
+    /// The memory plan's dynamic ceiling fell below what the bank held.
+    DynamicCeiling,
+}
+
+impl BankTrimReason {
+    /// The reason as the Python server records it in its eviction log.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MemoryPressureWarning => "memory_pressure_warning",
+            Self::MemoryPressureCritical => "memory_pressure_critical",
+            Self::AllocationFailure => "allocation_failure",
+            Self::ResourceCountFailure => "resource_count_failure",
+            Self::DynamicCeiling => "dynamic_ceiling",
+        }
+    }
+}
+
+impl std::fmt::Display for BankTrimReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What a memory-pressure trim did to the bank.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BankTrimReceipt {
+    /// Entries dropped from RAM.
+    pub entries: usize,
+    /// Bytes the entries held before the trim.
+    pub bytes_before: u64,
+    /// Bytes the entries hold after the trim.
+    pub bytes_after: u64,
+    /// Entries held whose session was in flight and so never a candidate.
+    pub protected_entries: usize,
+    /// Queued SSD writes cancelled for the dropped entries.
+    pub ssd_writes_cancelled: usize,
+    /// Why the SSD tier could not cancel a queued write, when it could not;
+    /// the tier's in-memory queue cancellation cannot fail, so this is `None`.
+    pub ssd_error: Option<String>,
 }
 
 /// The bytes of one committed entry, by part.
@@ -539,6 +592,43 @@ impl Bank {
         }
     }
 
+    /// Evict least-recently-used entries until the bank holds at most
+    /// `target_bytes`, leaving every entry whose session is in
+    /// `protect_sessions` in RAM; so the bank may stay above the target when
+    /// every remaining entry is protected. Each evicted payload is dropped
+    /// and its queued SSD write cancelled; the SSD store's published entries
+    /// are left alone. This is the memory-pressure path Python's
+    /// `SessionBank.shrink_to_bytes` serves: the eviction is logged with
+    /// `reason`'s string rather than as an ordinary budget eviction.
+    pub(crate) fn trim_to_bytes(
+        &mut self,
+        target_bytes: u64,
+        reason: BankTrimReason,
+        protect_sessions: &BTreeSet<String>,
+    ) -> BankTrimReceipt {
+        let bytes_before = self.index.bytes();
+        let (evicted, protected_entries) =
+            self.index
+                .trim_to_bytes(target_bytes, reason.as_str(), protect_sessions);
+        let mut removed = BTreeSet::new();
+        for gone in &evicted {
+            removed.insert(gone.id);
+            self.drop_payload(gone.id);
+        }
+        let ssd_writes_cancelled = match self.cold.as_mut() {
+            Some(cold) if !removed.is_empty() => cold.cancel_entries(&removed),
+            _ => 0,
+        };
+        BankTrimReceipt {
+            entries: evicted.len(),
+            bytes_before,
+            bytes_after: self.index.bytes(),
+            protected_entries,
+            ssd_writes_cancelled,
+            ssd_error: None,
+        }
+    }
+
     /// The bank's numbers now.
     pub(crate) fn stats(&self) -> BankStats {
         BankStats {
@@ -856,5 +946,142 @@ mod tests {
         let with_body = [10, 20, 25, 30, 40, 50, 60, 70, 80];
         assert_eq!(thin(&with_body, 25, 3, 10), vec![25, 70, 80]);
         assert_eq!(thin(&all, 90, 1, 10), vec![90]);
+    }
+
+    fn trim_config() -> IndexConfig {
+        IndexConfig {
+            max_entries: 8,
+            max_bytes: 1 << 30,
+            per_session_max_bytes: 1 << 30,
+            per_session_max_entries: 3,
+            idle_ttl: None,
+            active_pin: mtplx_bank::ACTIVE_PIN,
+        }
+    }
+
+    fn trim_entry(session: &str, bytes: u64) -> EntryInfo {
+        EntryInfo {
+            tokens: vec![1, 2, 3, 4],
+            prompt_len: 4,
+            checkpoints: vec![2],
+            inexact: Vec::new(),
+            plans: Vec::new(),
+            identity: Identity::new(),
+            session_id: Some(session.to_owned()),
+            bytes,
+        }
+    }
+
+    fn empty_payload() -> Payload {
+        Payload {
+            checkpoints: Vec::new(),
+            positional: Positional::from_arrays(0, 0, std::collections::BTreeMap::new())
+                .expect("empty buffers"),
+            head: None,
+            ring: None,
+        }
+    }
+
+    fn insert_with_payload(bank: &mut Bank, session: &str, bytes: u64) -> EntryId {
+        let (id, evicted) = bank
+            .index
+            .insert(trim_entry(session, bytes), Instant::now())
+            .expect("the entry fits");
+        assert!(evicted.is_empty());
+        bank.payloads.insert(id, empty_payload());
+        id
+    }
+
+    #[test]
+    fn trim_reasons_match_the_python_eviction_log() {
+        assert_eq!(
+            BankTrimReason::MemoryPressureWarning.as_str(),
+            "memory_pressure_warning"
+        );
+        assert_eq!(
+            BankTrimReason::MemoryPressureCritical.as_str(),
+            "memory_pressure_critical"
+        );
+        assert_eq!(
+            BankTrimReason::AllocationFailure.as_str(),
+            "allocation_failure"
+        );
+        assert_eq!(
+            BankTrimReason::ResourceCountFailure.as_str(),
+            "resource_count_failure"
+        );
+        assert_eq!(
+            BankTrimReason::DynamicCeiling.to_string(),
+            "dynamic_ceiling"
+        );
+    }
+
+    #[test]
+    fn trim_drops_evicted_payloads_and_protects_running_sessions() {
+        let mut bank = Bank::new(trim_config(), "m".to_owned());
+        let busy = insert_with_payload(&mut bank, "busy", 40);
+        let idle = insert_with_payload(&mut bank, "idle", 40);
+        let other = insert_with_payload(&mut bank, "other", 20);
+        let protect = BTreeSet::from(["busy".to_owned()]);
+        let receipt = bank.trim_to_bytes(50, BankTrimReason::MemoryPressureWarning, &protect);
+        assert_eq!(receipt.entries, 2);
+        assert_eq!(receipt.bytes_before, 100);
+        assert_eq!(receipt.bytes_after, 40);
+        assert_eq!(receipt.protected_entries, 1);
+        assert_eq!(receipt.ssd_writes_cancelled, 0);
+        assert_eq!(receipt.ssd_error, None);
+        assert_eq!(bank.index.ids(), vec![busy]);
+        assert!(bank.payloads.contains_key(&busy));
+        assert!(!bank.payloads.contains_key(&idle));
+        assert!(!bank.payloads.contains_key(&other));
+        assert_eq!(bank.stats().entries, 1);
+        assert_eq!(bank.stats().bytes, 40);
+        assert_eq!(bank.stats().evicted, 2);
+    }
+
+    #[test]
+    fn trim_cancels_queued_ssd_writes_for_evicted_entries() {
+        let dir =
+            std::env::temp_dir().join(format!("mtplx-engine-bank-trim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let options = SsdOptions {
+            dir: dir.clone(),
+            write_only: false,
+            min_prefix_tokens: 1,
+        };
+        let mut bank = Bank::new(trim_config(), "m".to_owned());
+        bank.cold = Some(Cold::open(&options, 8 << 30).expect("the SSD tier opens"));
+        let busy = insert_with_payload(&mut bank, "busy", 40);
+        let idle = insert_with_payload(&mut bank, "idle", 30);
+        {
+            let cold = bank.cold.as_mut().expect("the cold tier");
+            cold.queue(busy, Some("busy".to_owned()));
+            cold.queue(idle, Some("idle".to_owned()));
+        }
+        let protect = BTreeSet::from(["busy".to_owned()]);
+        let receipt = bank.trim_to_bytes(0, BankTrimReason::MemoryPressureCritical, &protect);
+        assert_eq!(receipt.entries, 1);
+        assert_eq!(receipt.bytes_before, 70);
+        assert_eq!(receipt.bytes_after, 40);
+        assert_eq!(receipt.protected_entries, 1);
+        assert_eq!(receipt.ssd_writes_cancelled, 1);
+        assert_eq!(receipt.ssd_error, None);
+        assert_eq!(bank.index.ids(), vec![busy]);
+        assert!(bank.payloads.contains_key(&busy));
+        assert!(!bank.payloads.contains_key(&idle));
+        let cold = bank.cold.as_ref().expect("the cold tier");
+        assert_eq!(cold.stats().pending, 1);
+        assert!(cold.has_work());
+
+        let receipt =
+            bank.trim_to_bytes(0, BankTrimReason::MemoryPressureCritical, &BTreeSet::new());
+        assert_eq!(receipt.entries, 1);
+        assert_eq!(receipt.bytes_before, 40);
+        assert_eq!(receipt.bytes_after, 0);
+        assert_eq!(receipt.protected_entries, 0);
+        assert_eq!(receipt.ssd_writes_cancelled, 1);
+        assert!(!bank.cold.as_ref().expect("the cold tier").has_work());
+        drop(bank);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
