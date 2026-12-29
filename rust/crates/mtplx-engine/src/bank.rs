@@ -93,6 +93,42 @@ impl BankOptions {
     }
 }
 
+/// The live memory readings a bank put uses for Python's dynamic ceiling:
+/// the plan, MLX's active bytes and its peak high-water at commit time.
+pub(crate) struct CommitCeiling {
+    pub(crate) plan: crate::memory_plan::MemoryPlan,
+    pub(crate) active_bytes: u64,
+    pub(crate) peak_bytes: u64,
+}
+
+impl CommitCeiling {
+    /// Python's `effective_max_bytes` at put time: the static maximum capped
+    /// by the dynamic ceiling, with the new entry counted in the working
+    /// set as Python's `total_nbytes` does. `None` keeps the static budget
+    /// (explicitly sized bank, unavailable plan, or an unreadable allocator).
+    fn effective_max_bytes(&self, bank_bytes: u64, config: &IndexConfig) -> Option<u64> {
+        if !config.auto_active || !self.plan.available {
+            return None;
+        }
+        let working = self
+            .active_bytes
+            .saturating_sub(self.plan.model_weights_bytes)
+            .saturating_sub(bank_bytes);
+        let play = self
+            .plan
+            .usable_bytes
+            .saturating_sub(self.plan.model_weights_bytes);
+        let transient = crate::memory_plan::transient_reserve_bytes(
+            self.peak_bytes,
+            self.active_bytes,
+            Some(play),
+        );
+        let ceiling =
+            crate::memory_plan::bank_dynamic_ceiling(&self.plan, working, Some(transient));
+        Some(config.max_bytes.min(ceiling))
+    }
+}
+
 /// The engine budget Python's memory plan prices the per-session cap from
 /// (`RUNTIME_TRANSIENTS_BYTES`).
 const RUNTIME_TRANSIENTS_BYTES: u64 = 3 << 30;
@@ -401,6 +437,12 @@ impl Bank {
         }
     }
 
+    /// Whether this bank is auto-sized, so a live dynamic ceiling applies at
+    /// put time (Python installs `dynamic_ceiling_fn` only then).
+    pub(crate) fn dynamic_ceiling_enabled(&self) -> bool {
+        self.index.config().auto_active
+    }
+
     /// Whether a request with `key` restores inexactly too: its own choice
     /// ([`SessionKey::inexact`]), else the bank's ([`BankOptions::inexact`]).
     pub(crate) fn inexact_for(&self, key: &SessionKey) -> bool {
@@ -527,11 +569,32 @@ impl Bank {
                 None
             },
         };
+        if restore.is_some() {
+            self.index
+                .touch_sessions([outcome.session_id.as_str()], started);
+        }
         (restore, outcome)
     }
 
+    /// Re-stamp the activity pin of in-flight sessions (Python's
+    /// `touch_sessions`), so a long turn keeps its session's entries ahead
+    /// of idle sessions when a later put evicts across sessions.
+    pub(crate) fn touch_sessions<'a>(
+        &mut self,
+        sessions: impl IntoIterator<Item = &'a str>,
+        now: Instant,
+    ) {
+        self.index.touch_sessions(sessions, now);
+    }
+
     /// Store a finished lane's state for `session_id`.
-    pub(crate) fn commit(&mut self, commit: Commit, key: &SessionKey, session_id: &str) {
+    pub(crate) fn commit(
+        &mut self,
+        commit: Commit,
+        key: &SessionKey,
+        session_id: &str,
+        ceiling: Option<&CommitCeiling>,
+    ) {
         let identity = self.identity(key);
         let wide = |bytes: usize| u64::try_from(bytes).unwrap_or(u64::MAX);
         let each: Vec<u64> = commit
@@ -573,7 +636,17 @@ impl Bank {
             session_id: Some(session_id.to_owned()),
             bytes,
         };
-        if let Ok((id, evicted)) = self.index.insert(info, Instant::now()) {
+        let effective_max = ceiling.and_then(|ceiling| {
+            ceiling.effective_max_bytes(
+                self.index.bytes().saturating_add(bytes),
+                self.index.config(),
+            )
+        });
+        let inserted = match effective_max {
+            Some(limit) => self.index.insert_with_limit(info, Instant::now(), limit),
+            None => self.index.insert(info, Instant::now()),
+        };
+        if let Ok((id, evicted)) = inserted {
             self.payloads.insert(
                 id,
                 Payload {
@@ -921,7 +994,7 @@ mod tests {
             bypass: None,
             inexact: None,
         };
-        bank.commit(commit, &key, "chat-img");
+        bank.commit(commit, &key, "chat-img", None);
         let ids = bank.index.ids();
         assert_eq!(ids.len(), 1);
         let info = bank.index.get(ids[0]).expect("the entry");
@@ -956,7 +1029,60 @@ mod tests {
             per_session_max_entries: 3,
             idle_ttl: None,
             active_pin: mtplx_bank::ACTIVE_PIN,
+            auto_active: false,
         }
+    }
+
+    #[test]
+    fn a_put_uses_the_live_dynamic_ceiling_when_the_bank_is_auto_sized() {
+        let gib = 1_u64 << 30;
+        let plan = crate::memory_plan::MemoryPlan {
+            available: true,
+            usable_bytes: 20 * gib,
+            model_weights_bytes: 10 * gib,
+            runtime_transients_bytes: 3 * gib,
+            bank_floor_bytes: gib,
+            bank_idle_max_bytes: 8 * gib,
+            ..crate::memory_plan::MemoryPlan::default()
+        };
+        let mut config = trim_config();
+        config.max_bytes = 48 * gib;
+        config.auto_active = true;
+        let ceiling = CommitCeiling {
+            plan: plan.clone(),
+            active_bytes: 14 * gib,
+            peak_bytes: 14 * gib,
+        };
+        // Working set 0 (14 - 10 weights - 4 bank), 3 GiB reserve: 7 GiB.
+        assert_eq!(ceiling.effective_max_bytes(4 * gib, &config), Some(7 * gib));
+        // The observed spike raises the reserve to half the 10 GiB play.
+        let spiked = CommitCeiling {
+            plan: plan.clone(),
+            active_bytes: 14 * gib,
+            peak_bytes: 20 * gib,
+        };
+        assert_eq!(spiked.effective_max_bytes(4 * gib, &config), Some(5 * gib));
+        // A high working set drives the ceiling to the bank floor.
+        let high = CommitCeiling {
+            plan: plan.clone(),
+            active_bytes: 20 * gib,
+            peak_bytes: 20 * gib,
+        };
+        assert_eq!(high.effective_max_bytes(4 * gib, &config), Some(gib));
+        // An explicitly sized bank and an unavailable plan keep the static
+        // maximum.
+        config.auto_active = false;
+        assert_eq!(ceiling.effective_max_bytes(4 * gib, &config), None);
+        let unavailable = CommitCeiling {
+            plan: crate::memory_plan::MemoryPlan {
+                available: false,
+                ..plan
+            },
+            active_bytes: 14 * gib,
+            peak_bytes: 14 * gib,
+        };
+        config.auto_active = true;
+        assert_eq!(unavailable.effective_max_bytes(4 * gib, &config), None);
     }
 
     fn trim_entry(session: &str, bytes: u64) -> EntryInfo {

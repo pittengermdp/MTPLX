@@ -4045,3 +4045,38 @@ prefill, not while still queued. The prefill admission and reclamation
 ladder, the per-chunk prefill guard, put-time dynamic-ceiling enforcement and
 the activity-pin touch, retrieval/prefill-safety policies, and served A/B
 remain open.
+
+### Production parity, batch 15: put-time dynamic ceiling and session activity pins (2026-12-28)
+
+The dynamic ceiling now applies where Python applies it on every bank put,
+not only on the guard tick. `IndexConfig` records whether the bank budget was
+auto-sized; `Index::insert_with_limit` caps the global budget at the live
+effective maximum while keeping the oversized check and the per-session
+budget on the static limits, and protects the entry being inserted exactly
+as Python's `_evict_if_needed(protected_tokens=...)` does. The engine's
+`Bank::commit` computes the live ceiling from the startup memory plan, MLX
+active and peak memory and the post-put bank bytes (including the new entry),
+applies the transient reserve and the plan's floor/idle clamps, and passes it
+to the index. An explicitly sized bank, an unavailable plan or an unreadable
+allocator keeps the static maximum.
+
+The session activity pin Python maintains through `touch_sessions` is now
+present too. Restores and puts touch the session; the engine also re-stamps
+every running session and every named waiting session on each scheduler
+step, so a turn longer than the active-pin TTL keeps its session's entries
+ahead of idle sessions. Global eviction prefers idle sessions over touched
+ones, and the activity map is bounded and TTL-filtered like Python's.
+
+The numeric ceiling cases (base reserve, observed-spike reserve, floor clamp,
+explicit budget and unavailable plan) and the index cases (effective-limit
+eviction, protected new entry, touched-session preference) are pinned.
+Regression evidence for this batch: 77 bank-crate tests, 124 engine tests
+(12 ignored) plus its suites, 186 server library tests and 9 contract tests,
+and a clean `cargo check --workspace --all-targets`.
+
+Still open in the ceiling: Python's `dynamic_ceiling_errors` count and
+`last_dynamic_ceiling_bytes` health fields are not surfaced by the Rust bank.
+The prefill admission and reclamation ladder, the per-chunk prefill guard,
+the pre-stream memory-short refusal, queued abort paths,
+retrieval/prefill-safety policies, remaining turbo-lane/diagnostic parity and
+served A/B remain open.

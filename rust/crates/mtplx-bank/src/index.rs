@@ -8,7 +8,7 @@
 //! ([`Grid`]), since only there is a restored state bit-identical to a cold
 //! one.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::spans::{PrefillWidth, RanPlan, ends_agree_through, ran_at, ran_spans, spans};
@@ -281,6 +281,10 @@ pub struct IndexConfig {
     pub idle_ttl: Option<Duration>,
     /// An entry used this recently is evicted after every idler one.
     pub active_pin: Duration,
+    /// Whether the byte budget was auto-sized from the machine or memory
+    /// plan (no explicit `MTPLX_SESSION_BANK_MAX_BYTES`). Python installs the
+    /// live dynamic ceiling only on such a bank.
+    pub auto_active: bool,
 }
 
 impl IndexConfig {
@@ -375,6 +379,7 @@ impl IndexConfig {
             per_session_max_entries,
             idle_ttl,
             active_pin,
+            auto_active,
         }
     }
 
@@ -480,6 +485,8 @@ fn continued(matched: usize, prompt_len: usize) -> bool {
 pub struct Index {
     config: IndexConfig,
     entries: BTreeMap<EntryId, Stored>,
+    /// When each session last restored or put: Python's `_session_last_active`.
+    session_last_active: HashMap<String, Instant>,
     next_id: u64,
     evicted: VecDeque<Record>,
 }
@@ -491,9 +498,49 @@ impl Index {
         Self {
             config,
             entries: BTreeMap::new(),
+            session_last_active: HashMap::new(),
             next_id: 1,
             evicted: VecDeque::new(),
         }
+    }
+
+    /// Re-stamp the activity pin of in-flight sessions, Python's
+    /// `touch_sessions`. A session touched within `active_pin` is preferred
+    /// over idle sessions when the bank has to evict across sessions. The
+    /// map stays bounded like Python's (pruned beyond 512 entries when a
+    /// touch arrives).
+    pub fn touch_sessions<'a>(
+        &mut self,
+        sessions: impl IntoIterator<Item = &'a str>,
+        now: Instant,
+    ) {
+        if self.config.active_pin.is_zero() {
+            return;
+        }
+        for session in sessions {
+            if session.is_empty() {
+                continue;
+            }
+            self.session_last_active.insert(session.to_owned(), now);
+        }
+        if self.session_last_active.len() > 512 {
+            let cutoff = now.checked_sub(self.config.active_pin);
+            self.session_last_active
+                .retain(|_, touched| cutoff.is_none_or(|cutoff| *touched >= cutoff));
+        }
+    }
+
+    /// The sessions touched within the active-pin TTL.
+    fn active_sessions(&self, now: Instant) -> BTreeSet<String> {
+        if self.config.active_pin.is_zero() || self.session_last_active.is_empty() {
+            return BTreeSet::new();
+        }
+        let cutoff = now.checked_sub(self.config.active_pin);
+        self.session_last_active
+            .iter()
+            .filter(|(_, touched)| cutoff.is_none_or(|cutoff| **touched >= cutoff))
+            .map(|(session, _)| session.clone())
+            .collect()
     }
 
     /// The budgets.
@@ -629,6 +676,30 @@ impl Index {
         info: EntryInfo,
         now: Instant,
     ) -> Result<(EntryId, Vec<Evicted>), MissReason> {
+        self.insert_limited(info, now, None)
+    }
+
+    /// [`Index::insert`] under a live effective byte budget, Python's
+    /// `effective_max_bytes`: the global budget becomes `min(config.max_bytes,
+    /// effective_max_bytes)`. The oversized check and the per-session budget
+    /// stay on the static limits, so an entry that fits the static bank but
+    /// not the live ceiling stays when it is the only one left, as Python's
+    /// protected new entry does.
+    pub fn insert_with_limit(
+        &mut self,
+        info: EntryInfo,
+        now: Instant,
+        effective_max_bytes: u64,
+    ) -> Result<(EntryId, Vec<Evicted>), MissReason> {
+        self.insert_limited(info, now, Some(effective_max_bytes))
+    }
+
+    fn insert_limited(
+        &mut self,
+        info: EntryInfo,
+        now: Instant,
+        effective_max_bytes: Option<u64>,
+    ) -> Result<(EntryId, Vec<Evicted>), MissReason> {
         if info.bytes > self.config.max_bytes
             || (info.session_id.is_some() && info.bytes > self.config.per_session_max_bytes)
         {
@@ -645,6 +716,9 @@ impl Index {
                 last_access: now,
             },
         );
+        if let Some(session) = session.as_deref() {
+            self.touch_sessions([session], now);
+        }
         let mut removed = Vec::new();
         if let Some(session) = session {
             loop {
@@ -671,15 +745,25 @@ impl Index {
                 self.evict(victim, "session_entry_retention", &mut removed);
             }
         }
-        while self.len() > self.config.max_entries || self.bytes() > self.config.max_bytes {
-            let pin = self.config.active_pin;
+        let global_limit = effective_max_bytes.map_or(self.config.max_bytes, |limit| {
+            limit.min(self.config.max_bytes).max(1)
+        });
+        let active = self.active_sessions(now);
+        let pin = self.config.active_pin;
+        while self.len() > self.config.max_entries || self.bytes() > global_limit {
             let Some(victim) = self
                 .entries
                 .iter()
                 .filter(|(key, _)| **key != id)
                 .min_by_key(|(key, stored)| {
+                    let session_active = stored
+                        .info
+                        .session_id
+                        .as_deref()
+                        .is_some_and(|session| active.contains(session));
                     let pinned = now.saturating_duration_since(stored.last_access) <= pin;
                     (
+                        session_active,
                         pinned,
                         stored.last_access,
                         std::cmp::Reverse(stored.info.bytes),
@@ -823,6 +907,14 @@ mod tests {
         }
     }
 
+    fn session_entry(session: &str, tokens: Vec<i64>, bytes: u64) -> EntryInfo {
+        let prompt_len = tokens.len();
+        let mut info = entry(tokens, prompt_len, &[]);
+        info.session_id = Some(session.to_owned());
+        info.bytes = bytes;
+        info
+    }
+
     fn config() -> IndexConfig {
         IndexConfig {
             max_entries: 8,
@@ -831,6 +923,7 @@ mod tests {
             per_session_max_entries: 3,
             idle_ttl: Some(Duration::from_secs(3600)),
             active_pin: ACTIVE_PIN,
+            auto_active: false,
         }
     }
 
@@ -1670,6 +1763,7 @@ mod tests {
         assert_eq!(config.per_session_max_entries, 3);
         assert_eq!(config.idle_ttl, Some(Duration::from_secs(3600)));
         assert_eq!(config.active_pin, ACTIVE_PIN);
+        assert!(!config.auto_active);
 
         let small = IndexConfig::from_vars(64 * GIB, 0, none);
         assert_eq!(small.max_entries, 24);
@@ -1703,6 +1797,7 @@ mod tests {
         let planned = IndexConfig::from_vars_with_plan(128 * GIB, 28 * GIB, Some(ceiling), none);
         assert_eq!(planned.max_bytes, 48 * GIB);
         assert_eq!(planned.per_session_max_bytes, ceiling);
+        assert!(planned.auto_active);
         // An explicit per-session value is clamped to the auto bank budget.
         let explicit =
             |name: &str| (name == "MTPLX_SESSION_BANK_PER_SESSION_BYTES").then(|| "64G".to_owned());
@@ -1715,6 +1810,7 @@ mod tests {
         let legacy =
             IndexConfig::from_vars_with_plan(128 * GIB, 28 * GIB, Some(ceiling), fixed_budget);
         assert_eq!(legacy.per_session_max_bytes, 24 * GIB);
+        assert!(!legacy.auto_active);
     }
 
     #[test]
@@ -1743,6 +1839,81 @@ mod tests {
         );
         assert_eq!(clamped.max_bytes, 48 * GIB);
         assert_eq!(clamped.per_session_max_bytes, 48 * GIB);
+    }
+
+    #[test]
+    fn an_effective_ceiling_evicts_idle_sessions_before_touched_ones() {
+        let config = IndexConfig {
+            max_entries: 8,
+            max_bytes: 1000,
+            per_session_max_bytes: 1000,
+            per_session_max_entries: 3,
+            idle_ttl: None,
+            active_pin: Duration::from_secs(600),
+            auto_active: true,
+        };
+        let mut index = Index::new(config);
+        let t0 = Instant::now();
+        index
+            .insert(session_entry("slow", ids(1..=4), 400), t0)
+            .expect("insert slow");
+        let t1 = t0 + Duration::from_secs(10);
+        index
+            .insert(session_entry("idle", ids(10..=13), 400), t1)
+            .expect("insert idle");
+        // The slow session is still in flight past the idle one's TTL; the
+        // guard's touch keeps it active even though its entry is older.
+        let t2 = t1 + Duration::from_secs(601);
+        index.touch_sessions(["slow"], t2);
+        let (_, evicted) = index
+            .insert_with_limit(session_entry("new", ids(20..=23), 400), t2, 900)
+            .expect("insert new");
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(evicted[0].reason, "evicted");
+        let sessions: BTreeSet<String> = index
+            .entries
+            .values()
+            .filter_map(|stored| stored.info.session_id.clone())
+            .collect();
+        assert!(sessions.contains("slow"));
+        assert!(sessions.contains("new"));
+        assert!(!sessions.contains("idle"));
+        assert_eq!(index.bytes(), 800);
+    }
+
+    #[test]
+    fn an_effective_ceiling_keeps_the_new_entry_when_it_is_all_that_is_left() {
+        let mut index = Index::new(IndexConfig {
+            max_entries: 8,
+            max_bytes: 1000,
+            per_session_max_bytes: 1000,
+            per_session_max_entries: 3,
+            idle_ttl: None,
+            active_pin: ACTIVE_PIN,
+            auto_active: true,
+        });
+        let now = Instant::now();
+        let (_, evicted) = index
+            .insert_with_limit(session_entry("new", ids(1..=4), 400), now, 300)
+            .expect("insert");
+        assert!(evicted.is_empty());
+        assert_eq!(index.len(), 1);
+        assert_eq!(index.bytes(), 400);
+        // A later insertion under the same ceiling evicts the older entry;
+        // only the entry being inserted is protected.
+        let (_, evicted) = index
+            .insert_with_limit(session_entry("newer", ids(10..=13), 400), now, 300)
+            .expect("insert");
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(index.len(), 1);
+        assert_eq!(
+            index
+                .entries
+                .values()
+                .next()
+                .and_then(|stored| stored.info.session_id.as_deref()),
+            Some("newer")
+        );
     }
 
     #[test]

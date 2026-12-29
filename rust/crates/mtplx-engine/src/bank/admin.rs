@@ -287,6 +287,7 @@ mod tests {
             per_session_max_entries: 3,
             idle_ttl: None,
             active_pin: ACTIVE_PIN,
+            auto_active: false,
         }
     }
 

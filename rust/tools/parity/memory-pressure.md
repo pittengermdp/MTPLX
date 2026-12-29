@@ -2247,3 +2247,14 @@ sentinel through Python's `_critical_prefill_pressure_exception` to a shed and
 the 507 with the allocator or system-available detail. Python's separate
 queued/postcommit abort checks remain: the Rust port has no postcommit lane,
 and a queued request aborts only once it reaches prefill.
+
+**Post-audit batch 15 (put-time ceiling and activity pins).** The dynamic
+ceiling now also runs at every bank put: `IndexConfig` records the auto-sized
+budget, `Index::insert_with_limit` caps the global eviction budget at the
+effective maximum (the new entry protected; static oversized and per-session
+limits kept), and `Bank::commit` computes the plan/active/peak ceiling from
+the post-put bytes. Session activity pins are touched at restore, put and
+every scheduler step for running and named waiting sessions; global eviction
+prefers idle sessions over touched ones. Not surfaced: Python's
+`dynamic_ceiling_errors` / `last_dynamic_ceiling_bytes`; admission, per-chunk
+guard, pre-stream refusal and queued abort paths remain open.

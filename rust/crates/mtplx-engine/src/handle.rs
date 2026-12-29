@@ -22,8 +22,8 @@ use mtplx_mlx::mlx_rs;
 use mtplx_vision::keys::image_safe_restore_len;
 
 use crate::bank::{
-    Bank, BankOptions, BankReport, BankStats, BankTrimReason, LastLookup, Needs, RamCleared,
-    SessionKey, SessionOutcome, key_images,
+    Bank, BankOptions, BankReport, BankStats, BankTrimReason, CommitCeiling, LastLookup, Needs,
+    RamCleared, SessionKey, SessionOutcome, key_images,
 };
 use crate::lane::Banking;
 use crate::memory;
@@ -1443,6 +1443,33 @@ impl<'a> Serving<'a> {
     /// Drop cancelled requests, give free lanes to waiting ones, then run
     /// what the policy picks.
     fn step(&mut self) {
+        // Re-stamp the sessions of live requests each step, Python's guard
+        // tick calling `touch_sessions` with the in-flight session ids: a
+        // single generation longer than the active-pin TTL keeps its bank
+        // entries ahead of idle sessions when a put evicts across sessions.
+        let now = Instant::now();
+        let live_sessions: BTreeSet<String> = self
+            .running
+            .values()
+            .filter_map(|running| {
+                running
+                    .session
+                    .as_ref()
+                    .map(|(_, outcome)| outcome.session_id.clone())
+            })
+            .chain(self.waiting.values().filter_map(|request| {
+                request
+                    .session
+                    .as_ref()?
+                    .named
+                    .as_ref()
+                    .map(|(session, _)| session.clone())
+            }))
+            .filter(|session| !session.is_empty())
+            .collect();
+        if let Some(bank) = self.bank.as_mut() {
+            bank.touch_sessions(live_sessions.iter().map(String::as_str), now);
+        }
         self.drop_cancelled();
         self.admit();
         match self.policy.next_action(self.now()) {
@@ -1849,6 +1876,24 @@ impl<'a> Serving<'a> {
             ..
         } = running;
         let prompt_len = lane.prompt_len();
+        let commit_ceiling = self
+            .bank
+            .as_ref()
+            .is_some_and(Bank::dynamic_ceiling_enabled)
+            .then(|| {
+                let plan = self.status.read().ok()?.memory_plan.clone()?;
+                if !plan.available {
+                    return None;
+                }
+                let active = u64::try_from(mlx_rs::memory::active_memory().ok()?).ok()?;
+                let peak = u64::try_from(mlx_rs::memory::peak_memory().ok()?).ok()?;
+                Some(CommitCeiling {
+                    plan,
+                    active_bytes: active,
+                    peak_bytes: peak,
+                })
+            })
+            .flatten();
         // The commit moves handles only, so no stream waits behind it.
         if let (Some(bank), Some((key, outcome))) = (self.bank.as_mut(), session.as_ref())
             && let Some(mut commit) = lane.take_commit()
@@ -1856,7 +1901,7 @@ impl<'a> Serving<'a> {
             if let Some(keyed) = &keyed {
                 key_images(&mut commit, keyed);
             }
-            bank.commit(commit, key, &outcome.session_id);
+            bank.commit(commit, key, &outcome.session_id, commit_ceiling.as_ref());
             self.bank_dirty.set(true);
         }
         let mut generation = lane.into_generation();
