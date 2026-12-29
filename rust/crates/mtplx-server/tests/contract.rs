@@ -2192,3 +2192,104 @@ async fn allocation_and_resource_count_failures_answer_507() {
     assert_eq!(shed["bank_entries_after"], 0);
     assert_eq!(shed["cache_cleared"], true);
 }
+
+/// A prompt that fills the served window gets Python's 400 with
+/// `context_length_exceeded`; a prompt at the memory plan's fit on an
+/// overcommitted window gets Python's 507 with `insufficient_memory`; a
+/// prompt below the fit still runs.
+#[tokio::test]
+async fn prompt_context_refusals_match_pythons_400_and_507() {
+    let Some(pack) = pack() else {
+        eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+        return;
+    };
+    let tokenizer =
+        Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the pack's tokenizer loads"));
+    let plan = mtplx_engine::memory_plan::MemoryPlan {
+        available: true,
+        context_window_fit: 8,
+        context_window_resolved: 16,
+        context_overcommitted: true,
+        context_machine_bound: false,
+        ..mtplx_engine::memory_plan::MemoryPlan::default()
+    };
+    let backend = Arc::new(
+        FakeBackend::new(tokenizer, &pack)
+            .with_context_limit(16)
+            .with_memory_plan(plan),
+    );
+    backend.fallback(Script::new(Vec::new(), FinishReason::Stop));
+    let state = AppState::with_backend(
+        &pack,
+        Some("qwen4-context".to_owned()),
+        Arc::clone(&backend) as Arc<dyn mtplx_server::Backend>,
+    )
+    .expect("the server state builds");
+    sandbox_fans(&state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let base = format!("http://{}", listener.local_addr().expect("an address"));
+    tokio::spawn(mtplx_server::serve(listener, state, std::future::pending()));
+    let client = reqwest::Client::new();
+    let body = |tokens: usize, stream: bool| {
+        json!({
+            "model": "x",
+            "prompt": vec![1_i64; tokens],
+            "max_tokens": 1,
+            "temperature": 0,
+            "stream": stream,
+        })
+    };
+
+    // At the served window: the 400 with both numbers and the advice.
+    let (status, answer) = post_json(
+        &client,
+        &format!("{base}/v1/completions"),
+        &[],
+        Some(&body(16, false)),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(answer["error"]["code"], "context_length_exceeded");
+    assert_eq!(answer["error"]["type"], "invalid_request_error");
+    let message = answer["error"]["message"].as_str().unwrap_or_default();
+    assert_eq!(
+        message,
+        "This model's maximum context length is 16 tokens, but the prompt alone has 16 \
+         tokens, leaving no room to generate. Reduce the prompt."
+    );
+    assert_eq!(answer["error"]["detail"]["message"], message);
+    assert_eq!(answer["error"]["detail"]["code"], "context_length_exceeded");
+
+    // At the plan's fit on an overcommitted window: the 507 before any stream.
+    let (status, answer) = post_json(
+        &client,
+        &format!("{base}/v1/completions"),
+        &[],
+        Some(&body(8, true)),
+    )
+    .await;
+    assert_eq!(status, 507);
+    assert_eq!(answer["error"]["code"], "insufficient_memory");
+    assert_eq!(answer["error"]["type"], "server_error");
+    let message = answer["error"]["message"].as_str().unwrap_or_default();
+    assert_eq!(
+        message,
+        "--context-window 16 exceeds this machine's memory-plan fit of 8 tokens, and this \
+         prompt (8 tokens) does not fit in memory. Prompts below the fit still serve; reduce \
+         the prompt, serve at or below --context-window 8, or use q8 KV quantization."
+    );
+    assert_eq!(answer["error"]["detail"]["message"], message);
+    assert_eq!(answer["error"]["detail"]["code"], "insufficient_memory");
+
+    // Below the fit: the request is admitted and runs.
+    let (status, answer) = post_json(
+        &client,
+        &format!("{base}/v1/completions"),
+        &[],
+        Some(&body(7, false)),
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+}

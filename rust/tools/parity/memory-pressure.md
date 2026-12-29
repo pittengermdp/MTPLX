@@ -2227,3 +2227,11 @@ running ones. Still open from this part of the audit: a Python-faithful
 as the released conversations), put-time effective-max enforcement,
 activity-pin touches, the sustained-critical abort, prefill admission and
 the per-chunk guard.
+
+**Post-audit batch 13 (prompt context refusals).**
+`_reject_prompt_over_context` is ported as `generate::context_fits`: the 400
+at `prompt >= context_window` with `context_length_exceeded` and Python's
+advice cases, and the 507 at `prompt >= context_window_fit` for an
+overcommitted plan unless `allow_swap`. Both carry Python's structured
+`detail` (`message`, `code`). The pre-stream memory-short refusal,
+`_reject_memory_short_before_stream`, is still distinct and open.

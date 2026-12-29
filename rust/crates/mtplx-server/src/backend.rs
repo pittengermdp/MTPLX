@@ -386,6 +386,21 @@ impl FakeBackend {
         }
     }
 
+    /// The same fake with a served context limit, for context-refusal tests.
+    #[must_use]
+    pub fn with_context_limit(mut self, limit: usize) -> Self {
+        self.status.context_limit = Some(limit);
+        self
+    }
+
+    /// The same fake with a startup memory plan, for plan-shaped refusal and
+    /// memory-pressure tests.
+    #[must_use]
+    pub fn with_memory_plan(mut self, plan: mtplx_engine::memory_plan::MemoryPlan) -> Self {
+        self.status.memory_plan = Some(plan);
+        self
+    }
+
     /// Answer `prompt` with `script`.
     pub fn script(&self, prompt: Vec<i64>, script: Script) {
         lock(&self.scripts).insert(prompt, script);

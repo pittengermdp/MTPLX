@@ -3981,3 +3981,31 @@ open: put-time dynamic-ceiling enforcement and the activity-pin touch, the
 sustained-critical abort, prefill admission and its reclamation ladder, the
 per-chunk prefill guard, memory-priced 507 refusal, the `allow_swap`
 admission bypass, retrieval/prefill-safety policies and served A/B.
+
+### Production parity, batch 13: prompt context refusals (2026-12-28)
+
+`generate::context_fits` now matches Python's `_reject_prompt_over_context`
+for every route that shares prompt preparation (chat, completions, Responses,
+Messages and completions prompt scoring). A prompt that fills or overflows the
+served window is refused with 400, code `context_length_exceeded`, the
+OpenAI-style "maximum context length is N tokens, but the prompt alone has M
+tokens, leaving no room to generate" text, and Python's four-case advice
+(no plan, window below the plan's fit, machine-bound window, or overcommitted
+window). The structured detail carries both `message` and `code`.
+
+When the served window was explicitly overcommitted past the memory plan's
+fit and the prompt reaches that fit, the request is refused before any stream
+opens with 507, code `insufficient_memory`, Python's `--context-window N
+exceeds this machine's memory-plan fit of F tokens...` text and its structured
+detail. `allow_swap` skips only that plan refusal, not the 400 at the window
+boundary. If the engine status has no explicit context limit, the plan's
+resolved window is used as Python's `state.context_window` would be.
+
+Regression evidence for this batch: 7 generate tests (all four advice cases,
+the 400 boundary, the overcommitted 507 and the `allow_swap` bypass), a
+contract test that drives the 400, the 507 and a below-fit admission through
+`/v1/completions`, and the full server and workspace checks recorded with the
+commit. Still open: the pre-stream memory-short refusal, prefill admission and
+its reclamation ladder, the per-chunk guard, the sustained-critical abort,
+put-time dynamic-ceiling enforcement, the activity-pin touch, retrieval and
+prefill-safety policies, and served A/B.

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use mtplx_api::ApiError;
 use mtplx_api::chat::{Timings, Usage};
 use mtplx_api::encode::Totals;
+use mtplx_engine::memory_plan::MemoryPlan;
 use mtplx_engine::{
     Event, FinishReason, FirstLogprobs, Generation, Priority, Request, SamplingParams, SessionKey,
     TokenPolicy,
@@ -507,15 +508,81 @@ pub fn sampling(
 ///
 /// # Errors
 ///
-/// A 400 when the prompt does not fit.
+/// Python's `_reject_prompt_over_context`: a 400 when the prompt fills or
+/// overflows the served window, or a 507 when the window was overcommitted
+/// past the machine plan's fit and this prompt does not fit in memory.
 pub fn context_fits(state: &AppState, prompt_tokens: usize) -> Result<usize, ApiError> {
-    let limit = state.backend.status().context_limit.unwrap_or(usize::MAX);
-    if prompt_tokens > limit {
-        return Err(ApiError::bad_request(format!(
-            "the prompt has {prompt_tokens} tokens; this server serves contexts up to {limit}"
-        )));
+    let status = state.backend.status();
+    let plan = status.memory_plan.as_ref();
+    let limit = status
+        .context_limit
+        .or_else(|| {
+            plan.filter(|plan| plan.available && plan.context_window_resolved > 0)
+                .and_then(|plan| usize::try_from(plan.context_window_resolved).ok())
+        })
+        .unwrap_or(usize::MAX);
+    let prompt = u64::try_from(prompt_tokens).unwrap_or(u64::MAX);
+    let window = u64::try_from(limit).unwrap_or(u64::MAX);
+    if prompt >= window {
+        let message = format!(
+            "This model's maximum context length is {window} tokens, but the prompt alone \
+             has {prompt} tokens, leaving no room to generate. {}",
+            context_window_advice(plan, window)
+        );
+        let mut detail = Map::new();
+        detail.insert("message".to_owned(), json!(message));
+        detail.insert("code".to_owned(), json!("context_length_exceeded"));
+        return Err(ApiError::http(400, message)
+            .with_code("context_length_exceeded")
+            .with_detail(detail));
+    }
+    if state.allow_swap() {
+        return Ok(limit);
+    }
+    if let Some(plan) =
+        plan.filter(|plan| plan.context_overcommitted && plan.context_window_fit > 0)
+        && prompt >= plan.context_window_fit
+    {
+        let fit = plan.context_window_fit;
+        let resolved = if plan.context_window_resolved > 0 {
+            plan.context_window_resolved
+        } else {
+            window
+        };
+        let message = format!(
+            "--context-window {resolved} exceeds this machine's memory-plan fit of {fit} \
+             tokens, and this prompt ({prompt} tokens) does not fit in memory. Prompts below \
+             the fit still serve; reduce the prompt, serve at or below --context-window \
+             {fit}, or use q8 KV quantization."
+        );
+        let mut detail = Map::new();
+        detail.insert("message".to_owned(), json!(message));
+        detail.insert("code".to_owned(), json!("insufficient_memory"));
+        return Err(ApiError::http(507, message)
+            .with_code("insufficient_memory")
+            .with_detail(detail));
     }
     Ok(limit)
+}
+
+/// Python's `_context_window_advice`: what the user can do about a prompt
+/// past the served window.
+fn context_window_advice(plan: Option<&MemoryPlan>, context_window: u64) -> String {
+    let fit = plan.map_or(0, |plan| plan.context_window_fit);
+    if fit == 0 {
+        return "Reduce the prompt or serve with a larger --context-window.".to_owned();
+    }
+    if context_window < fit {
+        return format!(
+            "Reduce the prompt or serve with a larger --context-window (this Mac's memory \
+             fits {fit} tokens)."
+        );
+    }
+    if plan.is_some_and(|plan| plan.context_machine_bound && !plan.context_overcommitted) {
+        return "This Mac's memory sets the window: shorten or compact the conversation."
+            .to_owned();
+    }
+    "Reduce the prompt.".to_owned()
 }
 
 /// How many tokens a request may generate: what it asked for, within the
@@ -554,9 +621,10 @@ mod tests {
     use std::sync::Arc;
 
     use mtplx_api::settings::validate_update;
+    use mtplx_engine::memory_plan::MemoryPlan;
     use serde_json::{Map, Value, json};
 
-    use super::{sampling, token_budget};
+    use super::{context_fits, context_window_advice, sampling, token_budget};
     use crate::{AppState, FakeBackend};
 
     /// A server state over the fake backend, or `None` without the pack.
@@ -581,6 +649,127 @@ mod tests {
         let payload: &Map<String, Value> = payload.as_object().expect("an object");
         let updates = validate_update(payload).expect("the update validates");
         let _ = state.update_settings(&updates);
+    }
+
+    fn plan(fit: u64, resolved: u64, overcommitted: bool, machine_bound: bool) -> MemoryPlan {
+        MemoryPlan {
+            available: true,
+            context_window_fit: fit,
+            context_window_resolved: resolved,
+            context_overcommitted: overcommitted,
+            context_machine_bound: machine_bound,
+            ..MemoryPlan::default()
+        }
+    }
+
+    fn state_with(
+        context_limit: usize,
+        memory_plan: Option<MemoryPlan>,
+        allow_swap: bool,
+    ) -> Option<Arc<AppState>> {
+        let pack: PathBuf = std::env::var_os("MTPLX_PARITY_PACK").map_or_else(
+            || {
+                Path::new(&std::env::var_os("HOME").unwrap_or_default())
+                    .join(".mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality")
+            },
+            PathBuf::from,
+        );
+        if mtplx_pack::tokenizer_json_path(&pack).is_err() {
+            eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+            return None;
+        }
+        let tokenizer = Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the tokenizer loads"));
+        let mut backend = FakeBackend::new(tokenizer, &pack).with_context_limit(context_limit);
+        if let Some(plan) = memory_plan {
+            backend = backend.with_memory_plan(plan);
+        }
+        let backend = Arc::new(backend);
+        if allow_swap {
+            Some(
+                AppState::with_backend_allow_swap(&pack, None, backend, true)
+                    .expect("the state builds"),
+            )
+        } else {
+            Some(AppState::with_backend(&pack, None, backend).expect("the state builds"))
+        }
+    }
+
+    #[test]
+    fn a_full_context_is_refused_with_pythons_400() {
+        let Some(state) = state_with(16, None, false) else {
+            return;
+        };
+        let error = context_fits(&state, 16).expect_err("the prompt fills the window");
+        assert_eq!(error.status, 400);
+        assert_eq!(error.code.as_deref(), Some("context_length_exceeded"));
+        assert_eq!(error.kind(), "invalid_request_error");
+        assert_eq!(
+            error.message,
+            "This model's maximum context length is 16 tokens, but the prompt alone has 16 \
+             tokens, leaving no room to generate. Reduce the prompt or serve with a larger \
+             --context-window."
+        );
+        let detail = error.detail.as_deref().expect("a structured detail");
+        assert_eq!(detail["message"], error.message);
+        assert_eq!(detail["code"], "context_length_exceeded");
+        assert_eq!(context_fits(&state, 15).expect("one token left"), 16);
+    }
+
+    #[test]
+    fn an_overcommitted_plan_refuses_a_prompt_past_the_fit_with_507() {
+        let Some(state) = state_with(16, Some(plan(8, 16, true, false)), false) else {
+            return;
+        };
+        let error = context_fits(&state, 8).expect_err("the prompt reaches the fit");
+        assert_eq!(error.status, 507);
+        assert_eq!(error.code.as_deref(), Some("insufficient_memory"));
+        assert_eq!(error.kind(), "server_error");
+        assert_eq!(
+            error.message,
+            "--context-window 16 exceeds this machine's memory-plan fit of 8 tokens, and this \
+             prompt (8 tokens) does not fit in memory. Prompts below the fit still serve; \
+             reduce the prompt, serve at or below --context-window 8, or use q8 KV quantization."
+        );
+        let detail = error.detail.as_deref().expect("a structured detail");
+        assert_eq!(detail["message"], error.message);
+        assert_eq!(detail["code"], "insufficient_memory");
+        assert_eq!(context_fits(&state, 7).expect("below the fit"), 16);
+    }
+
+    #[test]
+    fn allow_swap_skips_the_plan_refusal_but_not_the_window() {
+        let Some(state) = state_with(16, Some(plan(8, 16, true, false)), true) else {
+            return;
+        };
+        assert_eq!(context_fits(&state, 12).expect("admitted past the fit"), 16);
+        let error = context_fits(&state, 16).expect_err("the window still refuses");
+        assert_eq!(error.status, 400);
+        assert_eq!(error.code.as_deref(), Some("context_length_exceeded"));
+    }
+
+    #[test]
+    fn context_advice_matches_pythons_cases() {
+        assert_eq!(
+            context_window_advice(None, 16),
+            "Reduce the prompt or serve with a larger --context-window."
+        );
+        assert_eq!(
+            context_window_advice(Some(&plan(32, 16, false, false)), 16),
+            "Reduce the prompt or serve with a larger --context-window (this Mac's memory fits \
+             32 tokens)."
+        );
+        assert_eq!(
+            context_window_advice(Some(&plan(16, 16, false, true)), 16),
+            "This Mac's memory sets the window: shorten or compact the conversation."
+        );
+        assert_eq!(
+            context_window_advice(Some(&plan(8, 16, true, false)), 16),
+            "Reduce the prompt."
+        );
+        assert_eq!(
+            context_window_advice(Some(&plan(8, 16, false, false)), 16),
+            "Reduce the prompt."
+        );
     }
 
     #[test]
