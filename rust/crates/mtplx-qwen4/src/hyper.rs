@@ -11,6 +11,7 @@ use mtplx_mlx::mlx_rs::ops::{mean_axis, sigmoid, sum_axis};
 use mtplx_mlx::mlx_rs::transforms::eval;
 use mtplx_mlx::mlx_rs::{Array, Dtype, random};
 use mtplx_mlx::{DenseLinear, Inject, scalar_like, silu};
+use std::sync::OnceLock;
 
 use crate::fused::Fused;
 use crate::glue::{Projections, hc_write};
@@ -64,8 +65,11 @@ pub struct GatedResidual {
     /// when asked for and the module's sizes and dtype allow it.
     q8: Option<hc_q8::Pack>,
     /// Production's 8-bit one-row read v3 ([`crate::hc_v3`]): the pack, built
-    /// at load when `MTPLX_FUSED_HC_V3` is on and the module's sizes allow it.
-    v3: Option<hc_v3::Pack>,
+    /// on the first unsuspended one-row read when `MTPLX_FUSED_HC_V3` is on
+    /// and the module's sizes allow it. A block-drafter run suspends the
+    /// one-row read for its prefill finish ([`crate::HcV3Suspend`]) and never
+    /// builds a pack; an AR run builds it during the startup warm-up.
+    v3: OnceLock<std::result::Result<Option<hc_v3::Pack>, String>>,
     /// The read in three launches ([`crate::stream_read`]), under the glue.
     three: Option<StreamRead>,
     /// A prompt chunk's read in three launches ([`crate::wide_read`]), under the glue.
@@ -192,12 +196,6 @@ impl GatedResidual {
         } else {
             None
         };
-        let v3 = match inject.as_ref() {
-            Some(inject) => {
-                hc_v3::Pack::prepare(&down.weight, &inject.weight, &up.weight, hc_count)?
-            }
-            None => None,
-        };
         let heads: Vec<DenseLinear> = std::iter::once(down).chain(inject).collect();
         let exact_quarter = |a: &Array| matches!(a.dtype(), Dtype::Bfloat16 | Dtype::Float32);
         let fold = glue
@@ -247,10 +245,48 @@ impl GatedResidual {
             hc_scale,
             hidden,
             q8,
-            v3,
+            v3: OnceLock::new(),
             three,
             wide,
         })
+    }
+
+    /// Production's one-row v3 pack, quantized on first use. The source weights
+    /// stay in `heads` and `up`; a run that never takes an unsuspended one-row
+    /// read never pays the quantization or holds its arrays.
+    fn v3_pack(&self) -> Result<Option<&hc_v3::Pack>> {
+        if !self.with_inject || !hc_v3::enabled() {
+            return Ok(None);
+        }
+        let built = self.v3.get_or_init(|| {
+            let parts = self.heads.parts();
+            let (Some(down), Some(inject)) = (parts.first(), parts.get(1)) else {
+                return Ok(None);
+            };
+            hc_v3::Pack::prepare(&down.weight, &inject.weight, &self.up.weight, self.hc_count)
+                .map_err(|error| error.to_string())
+        });
+        match built {
+            Ok(pack) => Ok(pack.as_ref()),
+            Err(error) => Err(Error::Config(format!("the HC v3 pack: {error}"))),
+        }
+    }
+
+    /// Whether these streams are an unsuspended one-row read the v3 kernels
+    /// could serve. Multi-row prefill and verify reads never build the pack,
+    /// and the block drafter's suspended finish leaves it unbuilt as well.
+    fn v3_serves(&self, streams: &Array, norm_weight: &Array) -> bool {
+        if hc_v3::suspended() {
+            return false;
+        }
+        let shape = streams.shape();
+        let total = self.hc_count * self.hidden;
+        let rows: i32 = shape[..shape.len().saturating_sub(1)].iter().product();
+        rows == 1
+            && shape.last() == Some(&total)
+            && norm_weight.shape() == [total]
+            && norm_weight.dtype() == streams.dtype()
+            && matches!(streams.dtype(), Dtype::Bfloat16 | Dtype::Float16)
     }
 
     /// `[.., hc, hidden]` for `x` of `[.., hc * hidden]`.
@@ -314,7 +350,8 @@ impl GatedResidual {
                 "read on a mixer without inject".into(),
             ));
         }
-        if let Some(v3) = &self.v3
+        if self.v3_serves(&streams, &self.norm.weight)
+            && let Some(v3) = self.v3_pack()?
             && let Some(out) = hc_v3::read(&streams, &self.norm.weight, v3)?
         {
             return Ok(Read {
@@ -369,7 +406,8 @@ impl GatedResidual {
     /// As [`GatedResidual::read`].
     pub fn read_after(&self, writer: &Self, previous: &Read, block: &Array) -> Result<Read> {
         if self.folds(previous, block)
-            && let Some(v3) = &self.v3
+            && self.v3_serves(&previous.streams, &self.norm.weight)
+            && let Some(v3) = self.v3_pack()?
             && let Some(out) = hc_v3::read_pending(
                 &previous.streams,
                 &self.norm.weight,
@@ -591,7 +629,7 @@ impl GatedResidual {
                 [&q8.w1_q, &q8.w1_s, &q8.w1_b, &q8.w2_q, &q8.w2_s, &q8.w2_b].map(Clone::clone),
             );
         }
-        if let Some(v3) = &self.v3 {
+        if let Some(Ok(Some(v3))) = self.v3.get() {
             arrays.extend(v3.arrays().map(Clone::clone));
         }
         Ok(arrays)

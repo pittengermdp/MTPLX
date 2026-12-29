@@ -74,7 +74,7 @@ impl Drop for Suspend {
     }
 }
 
-fn suspended() -> bool {
+pub(crate) fn suspended() -> bool {
     SUSPENDED.get()
 }
 

@@ -802,6 +802,11 @@ impl Model {
         let embedded = self
             .embed
             .forward(&Array::from_slice(&flat, &[1, count(ids.len())?]))?;
+        // Python wraps the block drafter's projections and draft head in
+        // `_quantized_linear_call`, and only those: target embed, prefill and
+        // verify keep their own lanes. The scope covers the drafter's rows and
+        // the head's scoring, after the target embedding.
+        let _nax_q4 = mtplx_mlx::NaxQ4Draft::enter();
         let rows = drafter.rows(ring, &embedded)?.index((..count(drafts)?, ..));
         // `TargetHead.logits`: the rows in the head's dtype.
         let head_dtype = self.lm_head.scales.dtype();

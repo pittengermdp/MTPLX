@@ -21,6 +21,7 @@ pub mod metal;
 pub mod moe_grouped;
 pub mod moe_tables;
 mod nax;
+pub mod nax_q4;
 pub mod qmm_pad;
 mod row_stable;
 mod safetensors;
@@ -33,6 +34,7 @@ pub use linear::{
 pub use lut4::{RoutePlan, ScheduleShare};
 pub use moe_grouped::{FusedExperts, GroupedMoe, Inject};
 pub use nax::{FORCE_FALLBACK, gpu_architecture, tensor_unit_hardware, tensor_units};
+pub use nax_q4::NaxQ4Draft;
 pub use qmm_pad::QmmPad16;
 pub use row_stable::{RowStableStats, lane_vpt, qmv, qproduct, row_stable_stats};
 pub use safetensors::{SafetensorsHeader, TensorEntry};

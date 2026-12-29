@@ -209,6 +209,9 @@ impl QuantizedLinear {
     ///
     /// Fails when MLX rejects the shapes or the quantization options.
     pub fn forward(&self, x: &Array) -> Result<Array> {
+        if let Some(out) = crate::nax_q4::draft_forward(x, self)? {
+            return Ok(out);
+        }
         if let Some(out) = crate::row_stable::quantized_rows(x, self)? {
             return Ok(out);
         }

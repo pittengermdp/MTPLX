@@ -784,6 +784,11 @@ impl BlockDrafter {
             taps.as_dtype(self.dtype)?
         };
         let rows = taps.shape()[1];
+        // `observe` is part of the drafter's own proposal path: Python's
+        // `_quantized_linear_call` wraps `fc` and the layer key/value
+        // projections here too. The target forward that produced the taps
+        // has already finished.
+        let _nax_q4 = mtplx_mlx::NaxQ4Draft::enter();
         let context = rms_norm(
             &self.fc.forward(&taps)?,
             Some(&self.hidden_norm),
