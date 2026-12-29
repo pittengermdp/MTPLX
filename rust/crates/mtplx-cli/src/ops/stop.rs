@@ -885,7 +885,7 @@ mod tests {
 
     #[test]
     fn discovery_messages_are_pythons() {
-        let probed = [8091, 8000, 18083, 18085];
+        let probed = [8091, 8003, 8000, 18083, 18085];
         let many = Candidates {
             daemons: vec![
                 daemon(8003, Some("qwen"), Some("L1")),
@@ -943,7 +943,7 @@ mod tests {
         };
         assert_eq!(
             nothing.lines,
-            ["No running MTPLX server found on ports 8091, 8000, 18083, 18085."]
+            ["No running MTPLX server found on ports 8091, 8003, 8000, 18083, 18085."]
         );
         assert_eq!(nothing.code, 1);
 

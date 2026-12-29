@@ -13,9 +13,9 @@ use serde_json::Value;
 use super::api_key::expand_user;
 use crate::client;
 
-/// The ports probed after the app's own: `mtplx-rs serve`'s default, then
-/// Python's `DAEMON_PROBE_PORTS`.
-pub const PROBE_PORTS: [u16; 4] = [8091, 8000, 18083, 18085];
+/// The ports probed after the app's own: `mtplx-rs serve`'s default, the
+/// launchd production port, then Python's `DAEMON_PROBE_PORTS`.
+pub const PROBE_PORTS: [u16; 5] = [8091, 8003, 8000, 18083, 18085];
 
 /// Python's `_probe_daemon_health` timeout.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -629,10 +629,16 @@ mod tests {
     fn the_app_port_goes_first_unless_already_listed() {
         assert_eq!(
             probe_ports_with(Some(9000)),
-            [9000, 8091, 8000, 18083, 18085]
+            [9000, 8091, 8003, 8000, 18083, 18085]
         );
-        assert_eq!(probe_ports_with(Some(8000)), [8091, 8000, 18083, 18085]);
-        assert_eq!(probe_ports_with(None), [8091, 8000, 18083, 18085]);
+        assert_eq!(
+            probe_ports_with(Some(8000)),
+            [8091, 8003, 8000, 18083, 18085]
+        );
+        assert_eq!(
+            probe_ports_with(None),
+            [8091, 8003, 8000, 18083, 18085]
+        );
 
         let dir = std::env::temp_dir().join(format!("mtplx-app-port-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

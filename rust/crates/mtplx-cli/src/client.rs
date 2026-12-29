@@ -26,7 +26,7 @@ pub struct ServerArgs {
     #[arg(long, default_value = "127.0.0.1")]
     pub host: String,
     /// The server's port. Omitted, the running server is found: the MTPLX
-    /// app's port, then 8091, 8000, 18083 and 18085.
+    /// app's port, then 8091, 8003, 8000, 18083 and 18085.
     #[arg(long)]
     pub port: Option<u16>,
     /// The API key of a server started with one. Default: `MTPLX_API_KEY`,
