@@ -741,12 +741,13 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     let telemetry = &state.telemetry;
     let window = context_window(&state);
     let live = state.live_settings();
-    let (last_started, last_completed, completed) = {
+    let (last_started, last_completed, completed, cancelled) = {
         let inner = lock(&telemetry.inner);
         (
             inner.last_request_started_at.unwrap_or(0.0),
             inner.last_request_at.unwrap_or(0.0),
             inner.lifetime.requests,
+            inner.lifetime.cancelled,
         )
     };
     let gate = state.gate();
@@ -800,9 +801,18 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     body.insert("context_window".into(), json!(window));
     body.insert("active_requests".into(), json!(telemetry.active()));
     body.insert("foreground_active".into(), json!(telemetry.active()));
+    body.insert(
+        "dashboard_active_requests".into(),
+        json!(telemetry.active()),
+    );
     body.insert("requests_completed".into(), json!(completed));
+    body.insert("requests_cancelled".into(), json!(cancelled));
     body.insert("last_request_started_at".into(), json!(last_started));
     body.insert("last_request_at".into(), json!(last_completed));
+    body.insert(
+        "idle_seconds".into(),
+        json!((last_completed > 0.0).then(|| (unix_seconds() - last_completed).max(0.0))),
+    );
     body.insert("load_time_s".into(), json!(engine.load_seconds));
     body.insert(
         "reasoning".into(),
@@ -836,6 +846,10 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     body.insert(
         "rate_limit_per_minute".into(),
         json!(security.rate_limit_per_minute),
+    );
+    body.insert(
+        "stream_interval".into(),
+        json!(live.stream_interval.unwrap_or(1)),
     );
     // Python lists the same formats whether or not the pack has a tower.
     body.insert(
@@ -896,6 +910,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
         "compute_mode".into(),
         json!(compute_mode::SERVED.wire_name()),
     );
+    body.insert("paged_kv_quantization".into(), json!("off"));
     body.insert("profile_digest".into(), json!(telemetry.profile_digest));
     body.insert("smode_runtime".into(), smode_runtime(&state));
     body.insert("smode_pipelines_built".into(), json!(0));

@@ -4185,3 +4185,22 @@ admission and its reclamation ladder, the per-chunk prefill guard,
 memory-priced admission refusal, queued abort paths, retrieval/prefill-safety
 policies, remaining diagnostics beyond capabilities, remaining production
 turbo lanes, and served A/B.
+
+### Production parity, batch 20: health request counters and request defaults (2026-12-29)
+
+`/health` now publishes the remaining top-level request counters Python
+clients read from the request record: `requests_cancelled` from the lifetime
+totals, `dashboard_active_requests` from the in-flight registry, and
+`idle_seconds` as the time since the last finished request (null before the
+first one). It also reports the live `stream_interval` (default 1) and
+`paged_kv_quantization` (`off`, the only mode this port serves). The
+insertions keep Python's key order around `max_response_tokens` and the API
+key fields.
+
+Regression evidence for this batch: 194 server library tests and 10 contract
+tests (including the new health counter assertions and the preserved key
+order), and a clean `cargo check --workspace --all-targets`. Still open:
+in-generation prefill admission and its reclamation ladder, the per-chunk
+prefill guard, memory-priced admission refusal, queued abort paths,
+retrieval/prefill-safety policies, remaining diagnostics, remaining
+production turbo lanes, and served A/B.

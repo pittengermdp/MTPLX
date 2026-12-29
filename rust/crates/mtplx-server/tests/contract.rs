@@ -1567,6 +1567,11 @@ async fn the_answers_report_the_api_key_policy() {
     assert!(health["session_bank"].is_object());
     assert_eq!(health["session_bank"]["dynamic_ceiling_errors"], 0);
     assert_eq!(health["session_bank"]["dynamic_ceiling_bytes"], Value::Null);
+    assert_eq!(health["requests_cancelled"], 0);
+    assert_eq!(health["dashboard_active_requests"], 0);
+    assert!(health.get("idle_seconds").is_some());
+    assert_eq!(health["stream_interval"], 1);
+    assert_eq!(health["paged_kv_quantization"], "off");
     assert_eq!(settings["api_key_required"], false);
     assert_eq!(settings["api_key_source"], "none");
     assert_eq!(root["openwebui"]["api_key"], "leave blank for localhost");
