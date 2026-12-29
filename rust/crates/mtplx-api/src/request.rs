@@ -383,6 +383,14 @@ impl ChatParams {
                 .and_then(|k| k.get("enable_thinking"))
                 .and_then(Value::as_bool)
         });
+        if let Some(format) = body.get("response_format").filter(|value| !value.is_null()) {
+            let kind = format.get("type").and_then(Value::as_str).unwrap_or("");
+            if kind != "text" {
+                return Err(ApiError::bad_request(
+                    "response_format constrained decoding is not supported by this server",
+                ));
+            }
+        }
         Ok(Self {
             messages,
             stream,
@@ -757,6 +765,28 @@ mod tests {
         assert_eq!(ok.reasoning_effort, Some(json!("low")));
         assert_eq!(ok.enable_thinking, Some(false));
         assert_eq!(ok.logprobs_top_k, Some(2));
+    }
+
+    #[test]
+    fn unsupported_response_format_is_rejected_not_ignored() {
+        let hi = json!([{"role": "user", "content": "Hi"}]);
+        for format in [
+            json!({"type": "json_object"}),
+            json!({"type": "json_schema", "json_schema": {"name": "x", "schema": {}}}),
+        ] {
+            let error =
+                ChatParams::parse(&json!({"messages": hi, "response_format": format})).unwrap_err();
+            assert_eq!(error.status, 400);
+            assert!(
+                error
+                    .message
+                    .contains("response_format constrained decoding is not supported")
+            );
+        }
+        assert!(
+            ChatParams::parse(&json!({"messages": hi, "response_format": {"type": "text"}}))
+                .is_ok()
+        );
     }
 
     #[test]
