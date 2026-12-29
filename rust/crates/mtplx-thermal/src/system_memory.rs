@@ -221,6 +221,10 @@ impl SystemMemory {
     }
 
     fn to_json_with(&self, env: &Env<'_>) -> Value {
+        self.to_json_with_starved(env, starved_free_bytes())
+    }
+
+    fn to_json_with_starved(&self, env: &Env<'_>, starved_bytes: u64) -> Value {
         let mut payload = Map::new();
         payload.insert(
             "available_bytes".to_owned(),
@@ -257,7 +261,7 @@ impl SystemMemory {
         if let Some(value) = self.internal_bytes {
             payload.insert("internal_bytes".to_owned(), Value::from(value));
         }
-        let credit = reclaimable_credit_with(Some(self), env);
+        let credit = reclaimable_credit_with_starved(Some(self), env, starved_bytes);
         if credit > 0 {
             payload.insert(
                 "reclaimable_inactive_credit_bytes".to_owned(),
@@ -644,6 +648,12 @@ pub fn starved_free_bytes() -> u64 {
     })
 }
 
+// The starved-free detectors and admission helpers below take the free-page
+// target as `starved_bytes` in their `*_with_starved` forms. Production passes
+// [`starved_free_bytes`] through the `*_with` wrappers; the Python vector
+// replay pins the recorded 65,536,000 bytes so it does not depend on the
+// host's `vm.vm_page_free_target`.
+
 /// Python's fallback rule for `starved_free_bytes`, separated so every
 /// missing, zero and negative case is testable off the live kernel.
 fn starved_bytes_from(pages: Option<i64>, page_size: Option<u64>) -> u64 {
@@ -825,6 +835,15 @@ fn thrashing_base_with(
     previous: &[SystemMemory],
     env: &Env<'_>,
 ) -> Option<SystemMemory> {
+    thrashing_base_with_starved(reading, previous, env, starved_free_bytes())
+}
+
+fn thrashing_base_with_starved(
+    reading: Option<&SystemMemory>,
+    previous: &[SystemMemory],
+    env: &Env<'_>,
+    starved_bytes: u64,
+) -> Option<SystemMemory> {
     let reading = reading?;
     let free = reading.free_bytes?;
     let (guard_shed, guard_abort) =
@@ -832,7 +851,7 @@ fn thrashing_base_with(
     if free >= guard_abort {
         return None;
     }
-    let starved = free < starved_free_bytes();
+    let starved = free < starved_bytes;
     // Compression counts when the kernel has little else to reclaim or its
     // free pages are under its own target; with a large clean file cache and
     // free pages above the target it is the kernel's own choice, bounded by
@@ -881,7 +900,16 @@ fn memory_thrashing_with(
     previous: &[SystemMemory],
     env: &Env<'_>,
 ) -> bool {
-    thrashing_base_with(reading, previous, env).is_some()
+    memory_thrashing_with_starved(reading, previous, env, starved_free_bytes())
+}
+
+fn memory_thrashing_with_starved(
+    reading: Option<&SystemMemory>,
+    previous: &[SystemMemory],
+    env: &Env<'_>,
+    starved_bytes: u64,
+) -> bool {
+    thrashing_base_with_starved(reading, previous, env, starved_bytes).is_some()
 }
 
 /// Python's `compressor_runaway_bytes`: compressor growth within one run of
@@ -1025,6 +1053,16 @@ impl CompressorEpisode {
             },
         ));
     }
+
+    /// Test-only view of the run clock so the Python vectors can pin `last_s`
+    /// after `restart`; production never calls it.
+    #[cfg(test)]
+    fn last_s(&self) -> Option<f64> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last_s
+    }
 }
 
 /// Python's `compressor_full_bytes`: compressed memory that, with free pages
@@ -1053,6 +1091,15 @@ fn compressor_full_with(
     previous: &[SystemMemory],
     env: &Env<'_>,
 ) -> bool {
+    compressor_full_with_starved(reading, previous, env, starved_free_bytes())
+}
+
+fn compressor_full_with_starved(
+    reading: Option<&SystemMemory>,
+    previous: &[SystemMemory],
+    env: &Env<'_>,
+    starved_bytes: u64,
+) -> bool {
     let Some(reading) = reading else {
         return false;
     };
@@ -1067,7 +1114,7 @@ fn compressor_full_with(
     if free >= guard_abort || compressor < compressor_full_bytes(reading.total_bytes) {
         return false;
     }
-    if free < starved_free_bytes() {
+    if free < starved_bytes {
         return true;
     }
     for base in previous {
@@ -1159,12 +1206,21 @@ fn system_pressure_level_with(
     previous: &[SystemMemory],
     env: &Env<'_>,
 ) -> u8 {
+    system_pressure_level_with_starved(reading, previous, env, starved_free_bytes())
+}
+
+fn system_pressure_level_with_starved(
+    reading: Option<&SystemMemory>,
+    previous: &[SystemMemory],
+    env: &Env<'_>,
+    starved_bytes: u64,
+) -> u8 {
     let Some(reading) = reading else {
         return 1;
     };
     let (shed_floor, abort_floor) = reading_floors_with(reading, env);
-    if thrashing_base_with(Some(reading), previous, env).is_some()
-        || compressor_full_with(Some(reading), previous, env)
+    if thrashing_base_with_starved(Some(reading), previous, env, starved_bytes).is_some()
+        || compressor_full_with_starved(Some(reading), previous, env, starved_bytes)
     {
         return 4;
     }
@@ -1195,6 +1251,14 @@ pub fn reclaimable_inactive_credit_bytes(reading: Option<&SystemMemory>) -> u64 
 }
 
 fn reclaimable_credit_with(reading: Option<&SystemMemory>, env: &Env<'_>) -> u64 {
+    reclaimable_credit_with_starved(reading, env, starved_free_bytes())
+}
+
+fn reclaimable_credit_with_starved(
+    reading: Option<&SystemMemory>,
+    env: &Env<'_>,
+    starved_bytes: u64,
+) -> u64 {
     let Some(reading) = reading else {
         return 0;
     };
@@ -1214,7 +1278,7 @@ fn reclaimable_credit_with(reading: Option<&SystemMemory>, env: &Env<'_>) -> u64
     if inactive == 0 {
         return 0;
     }
-    if free < starved_free_bytes() {
+    if free < starved_bytes {
         return 0;
     }
     if reading
@@ -1250,14 +1314,28 @@ pub fn effective_admission_available_bytes(reading: Option<&SystemMemory>) -> u6
 }
 
 fn effective_admission_available_with(reading: Option<&SystemMemory>, env: &Env<'_>) -> u64 {
+    effective_admission_available_with_starved(reading, env, starved_free_bytes())
+}
+
+fn effective_admission_available_with_starved(
+    reading: Option<&SystemMemory>,
+    env: &Env<'_>,
+    starved_bytes: u64,
+) -> u64 {
     let Some(reading) = reading else {
         return 0;
     };
-    reading.total_bytes.min(
-        reading
-            .available_bytes
-            .saturating_add(reclaimable_credit_with(Some(reading), env)),
-    )
+    reading
+        .total_bytes
+        .min(
+            reading
+                .available_bytes
+                .saturating_add(reclaimable_credit_with_starved(
+                    Some(reading),
+                    env,
+                    starved_bytes,
+                )),
+        )
 }
 
 /// The admission floor a shortfall is measured against.
@@ -1294,6 +1372,16 @@ fn admission_shortfall_with(
     floor: Floor,
     env: &Env<'_>,
 ) -> u64 {
+    admission_shortfall_with_starved(reading, growth_bytes, floor, env, starved_free_bytes())
+}
+
+fn admission_shortfall_with_starved(
+    reading: Option<&SystemMemory>,
+    growth_bytes: u64,
+    floor: Floor,
+    env: &Env<'_>,
+    starved_bytes: u64,
+) -> u64 {
     let Some(reading) = reading else {
         return 0;
     };
@@ -1303,7 +1391,11 @@ fn admission_shortfall_with(
         Floor::Abort => abort_floor,
     };
     let required = u128::from(growth_bytes) + u128::from(line);
-    let effective = u128::from(effective_admission_available_with(Some(reading), env));
+    let effective = u128::from(effective_admission_available_with_starved(
+        Some(reading),
+        env,
+        starved_bytes,
+    ));
     u64::try_from(required.saturating_sub(effective)).unwrap_or(u64::MAX)
 }
 
@@ -3243,6 +3335,995 @@ mod tests {
         assert!(matches!(level, 1 | 2 | 4), "kernel pressure level {level}");
         if let Some(raw) = platform::sysctl_i32(c"kern.memorystatus_vm_pressure_level") {
             assert!(matches!(raw, 1 | 2 | 4), "raw pressure level {raw}");
+        }
+    }
+
+    mod vectors {
+        use std::path::Path;
+
+        use serde_json::Value;
+
+        use crate::system_memory::{
+            CompressorEpisode, Env, Floor, ReadingWindow, SYSTEM_MEMORY_GUARD_ENV, SystemMemory,
+            admission_floors_with, admission_shortfall_with_starved, compressor_full_bytes,
+            compressor_full_with_starved, compressor_runaway, compressor_runaway_bytes,
+            crash_guard_floors_with, effective_admission_available_with_starved,
+            guard_enabled_from, memory_thrashing_with_starved, parse_bytes,
+            read_system_memory_with, reading_floors_with, reclaimable_credit_with_starved,
+            system_memory_floors_with, system_pressure_level_with_starved,
+            thrashing_base_with_starved,
+        };
+
+        /// The kernel free-page target recorded by the Python generator:
+        /// 4,000 pages of 16 KiB, also `starved_free_bytes`'s fallback.
+        const VECTOR_STARVED_FREE_BYTES: u64 = 65_536_000;
+
+        /// The system-memory groups in the committed vector file that this
+        /// crate owns. The server-side groups in the same file are replayed by
+        /// `mtplx-server`.
+        const THERMAL_GROUPS: [&str; 18] = [
+            "system_memory_floors",
+            "crash_guard_floors",
+            "reading_floors",
+            "admission_floors",
+            "system_pressure_level",
+            "thrashing_base",
+            "compressor_full",
+            "compressor_byte_thresholds",
+            "compressor_runaway",
+            "compressor_episode",
+            "reading_window",
+            "reclaimable_inactive_credit_bytes",
+            "effective_admission_available_bytes",
+            "admission_shortfall_bytes",
+            "parse_bytes",
+            "system_memory_guard_enabled",
+            "read_system_memory_rehearsal",
+            "to_dict",
+        ];
+
+        fn vectors_document() -> Value {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tools/parity/memory-guard-vectors.json");
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+            serde_json::from_str(&text).expect("memory guard vectors parse")
+        }
+
+        fn group_vectors<'a>(document: &'a Value, group: &str) -> &'a [Value] {
+            let vectors = document["system_memory"][group]["vectors"]
+                .as_array()
+                .unwrap_or_else(|| panic!("memory guard vectors are missing {group}.vectors"));
+            assert!(!vectors.is_empty(), "{group} has vectors");
+            vectors
+        }
+
+        fn label(group: &str, index: usize, vector: &Value) -> String {
+            match vector.get("name").and_then(Value::as_str) {
+                Some(name) => format!("{group}[{index}] {name}"),
+                None => format!("{group}[{index}]"),
+            }
+        }
+
+        fn required_u64(value: &Value, field: &str, context: &str) -> u64 {
+            value
+                .get(field)
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| panic!("{context}: {field} must be an unsigned integer"))
+        }
+
+        fn required_i64(value: &Value, field: &str, context: &str) -> i64 {
+            value
+                .get(field)
+                .and_then(Value::as_i64)
+                .unwrap_or_else(|| panic!("{context}: {field} must be an integer"))
+        }
+
+        fn required_f64(value: &Value, field: &str, context: &str) -> f64 {
+            value
+                .get(field)
+                .and_then(Value::as_f64)
+                .unwrap_or_else(|| panic!("{context}: {field} must be a number"))
+        }
+
+        fn required_bool(value: &Value, field: &str, context: &str) -> bool {
+            value
+                .get(field)
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| panic!("{context}: {field} must be a boolean"))
+        }
+
+        fn optional_unsigned(value: &Value, field: &str, context: &str) -> Option<u64> {
+            match value
+                .get(field)
+                .unwrap_or_else(|| panic!("{context}: {field} is present"))
+            {
+                Value::Null => None,
+                raw => Some(
+                    raw.as_u64()
+                        .unwrap_or_else(|| panic!("{context}: {field} must be an integer or null")),
+                ),
+            }
+        }
+
+        fn env_pairs<'a>(vector: &'a Value, context: &str) -> Vec<(&'a str, &'a str)> {
+            match vector.get("env") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Object(map)) => map
+                    .iter()
+                    .map(|(name, raw)| {
+                        let value = raw.as_str().unwrap_or_else(|| {
+                            panic!("{context}: env value for {name} must be a string")
+                        });
+                        (name.as_str(), value)
+                    })
+                    .collect(),
+                Some(other) => panic!("{context}: env must be an object, got {other}"),
+            }
+        }
+
+        fn parse_reading(value: &Value, context: &str) -> SystemMemory {
+            assert!(value.is_object(), "{context}: reading must be an object");
+            SystemMemory {
+                available_bytes: required_u64(value, "available_bytes", context),
+                total_bytes: required_u64(value, "total_bytes", context),
+                level_percent: i32::try_from(required_i64(value, "level_percent", context))
+                    .expect("level_percent fits in i32"),
+                free_bytes: optional_unsigned(value, "free_bytes", context),
+                file_backed_bytes: optional_unsigned(value, "file_backed_bytes", context),
+                wired_bytes: optional_unsigned(value, "wired_bytes", context),
+                compressor_bytes: optional_unsigned(value, "compressor_bytes", context),
+                swap_used_bytes: optional_unsigned(value, "swap_used_bytes", context),
+                monotonic_s: required_f64(value, "monotonic_s", context),
+                inactive_bytes: optional_unsigned(value, "inactive_bytes", context),
+                purgeable_bytes: optional_unsigned(value, "purgeable_bytes", context),
+                speculative_bytes: optional_unsigned(value, "speculative_bytes", context),
+                internal_bytes: optional_unsigned(value, "internal_bytes", context),
+            }
+        }
+
+        fn parse_optional_reading(value: &Value, context: &str) -> Option<SystemMemory> {
+            match value {
+                Value::Null => None,
+                other => Some(parse_reading(other, context)),
+            }
+        }
+
+        fn reading_field(value: &Value, field: &str, context: &str) -> Option<SystemMemory> {
+            let raw = value
+                .get(field)
+                .unwrap_or_else(|| panic!("{context}: {field} is present"));
+            match raw {
+                Value::Null => None,
+                other => Some(parse_reading(other, &format!("{context}: {field}"))),
+            }
+        }
+
+        fn previous_list(value: &Value, field: &str, context: &str) -> Vec<SystemMemory> {
+            let raw = value
+                .get(field)
+                .unwrap_or_else(|| panic!("{context}: {field} is present"));
+            match raw {
+                Value::Null => Vec::new(),
+                Value::Array(items) => items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| {
+                        parse_reading(item, &format!("{context}: {field}[{index}]"))
+                    })
+                    .collect(),
+                Value::Object(_) => vec![parse_reading(raw, &format!("{context}: {field}"))],
+                other => {
+                    panic!("{context}: {field} must be null, an object, or a list, got {other}")
+                }
+            }
+        }
+
+        fn expected_floors(value: &Value, context: &str) -> (u64, u64) {
+            (
+                required_u64(value, "shed_floor_bytes", context),
+                required_u64(value, "abort_floor_bytes", context),
+            )
+        }
+
+        #[test]
+        fn memory_guard_vectors_pin_the_recorded_starved_free_bytes() {
+            let document = vectors_document();
+            assert_eq!(
+                document.get("schema").and_then(Value::as_str),
+                Some("mtplx.memory-guard-vectors/v1"),
+                "vector schema",
+            );
+            let recorded = document
+                .get("generated_from")
+                .and_then(|generated| generated.get("starved_free_bytes"))
+                .and_then(|starved| starved.get("value_used"))
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| panic!("generated_from.starved_free_bytes.value_used"));
+            assert_eq!(
+                recorded, VECTOR_STARVED_FREE_BYTES,
+                "the vector file was generated with the pinned starved_free_bytes",
+            );
+            for group in THERMAL_GROUPS {
+                group_vectors(&document, group);
+            }
+        }
+
+        #[test]
+        fn system_memory_floors_vectors_match_python() {
+            let document = vectors_document();
+            let group = "system_memory_floors";
+            let mut skipped = Vec::new();
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let total_raw = vector
+                    .get("total_bytes")
+                    .unwrap_or_else(|| panic!("{context}: total_bytes is present"));
+                let wired_raw = vector
+                    .get("wired_bytes")
+                    .unwrap_or_else(|| panic!("{context}: wired_bytes is present"));
+                let wired = match wired_raw {
+                    Value::Null => Some(None),
+                    raw => raw.as_u64().map(Some),
+                };
+                let (Some(total), Some(wired)) = (total_raw.as_u64(), wired) else {
+                    // Python accepts signed counts and uses floor division on
+                    // negative wired bytes. The Rust API takes `u64` and
+                    // `Option<u64>`, so the two negative-input vectors cannot
+                    // be represented; they are reported below instead of
+                    // being silently clamped.
+                    skipped.push(format!(
+                        "{context}: total_bytes={total_raw}, wired_bytes={wired_raw}"
+                    ));
+                    continue;
+                };
+                let pairs = env_pairs(vector, &context);
+                let env = Env::pairs(&pairs);
+                let expected = vector
+                    .get("expected")
+                    .unwrap_or_else(|| panic!("{context}: expected is present"));
+                assert_eq!(
+                    system_memory_floors_with(total, wired, &env),
+                    expected_floors(expected, &context),
+                    "{context}: system_memory_floors",
+                );
+            }
+            assert_eq!(
+                skipped.len(),
+                2,
+                "exactly the two negative-input floor vectors are unrepresentable: {skipped:?}",
+            );
+        }
+
+        #[test]
+        fn crash_guard_floors_vectors_match_python() {
+            let document = vectors_document();
+            let group = "crash_guard_floors";
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let total = required_u64(vector, "total_bytes", &context);
+                let wired = optional_unsigned(vector, "wired_bytes", &context);
+                let pairs = env_pairs(vector, &context);
+                let env = Env::pairs(&pairs);
+                if let Some(system_floors) =
+                    vector.get("system_floors").filter(|value| !value.is_null())
+                {
+                    assert_eq!(
+                        system_memory_floors_with(total, wired, &env),
+                        expected_floors(system_floors, &format!("{context}: system_floors")),
+                        "{context}: system_memory_floors",
+                    );
+                }
+                let expected = vector
+                    .get("expected")
+                    .unwrap_or_else(|| panic!("{context}: expected is present"));
+                assert_eq!(
+                    crash_guard_floors_with(total, wired, &env),
+                    expected_floors(expected, &context),
+                    "{context}: crash_guard_floors",
+                );
+            }
+        }
+
+        #[test]
+        fn reading_floors_vectors_match_python() {
+            let document = vectors_document();
+            let group = "reading_floors";
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let reading = parse_reading(
+                    vector
+                        .get("reading")
+                        .unwrap_or_else(|| panic!("{context}: reading is present")),
+                    &context,
+                );
+                let pairs = env_pairs(vector, &context);
+                let env = Env::pairs(&pairs);
+                let expected = vector
+                    .get("expected")
+                    .unwrap_or_else(|| panic!("{context}: expected is present"));
+                assert_eq!(
+                    reading_floors_with(&reading, &env),
+                    expected_floors(expected, &context),
+                    "{context}: reading_floors",
+                );
+            }
+        }
+
+        #[test]
+        fn admission_floors_vectors_match_python() {
+            let document = vectors_document();
+            let group = "admission_floors";
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let reading = parse_reading(
+                    vector
+                        .get("reading")
+                        .unwrap_or_else(|| panic!("{context}: reading is present")),
+                    &context,
+                );
+                let raw_growth = required_i64(vector, "growth_bytes", &context);
+                // Python clamps negative growth to zero in `admission_floors`;
+                // the Rust API takes `u64`, so apply that documented clamp.
+                let growth =
+                    u64::try_from(raw_growth.max(0)).expect("clamped growth is non-negative");
+                let effective_wired = reading.wired_bytes.unwrap_or(0).saturating_add(growth);
+                assert_eq!(
+                    effective_wired,
+                    required_u64(vector, "expected_effective_wired_bytes", &context),
+                    "{context}: effective wired bytes",
+                );
+                let pairs = env_pairs(vector, &context);
+                let env = Env::pairs(&pairs);
+                let expected = vector
+                    .get("expected")
+                    .unwrap_or_else(|| panic!("{context}: expected is present"));
+                assert_eq!(
+                    admission_floors_with(&reading, growth, &env),
+                    expected_floors(expected, &context),
+                    "{context}: admission_floors",
+                );
+            }
+        }
+
+        #[test]
+        fn system_pressure_level_vectors_match_python() {
+            let document = vectors_document();
+            let group = "system_pressure_level";
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let reading = reading_field(vector, "reading", &context);
+                let previous = previous_list(vector, "previous", &context);
+                let pairs = env_pairs(vector, &context);
+                let env = Env::pairs(&pairs);
+                let expected_level = u8::try_from(required_u64(vector, "expected_level", &context))
+                    .expect("pressure level fits in u8");
+                let expected_thrashing =
+                    required_bool(vector, "expected_memory_thrashing", &context);
+                let expected_full = required_bool(vector, "expected_compressor_full", &context);
+                assert_eq!(
+                    memory_thrashing_with_starved(
+                        reading.as_ref(),
+                        &previous,
+                        &env,
+                        VECTOR_STARVED_FREE_BYTES,
+                    ),
+                    expected_thrashing,
+                    "{context}: memory_thrashing",
+                );
+                assert_eq!(
+                    compressor_full_with_starved(
+                        reading.as_ref(),
+                        &previous,
+                        &env,
+                        VECTOR_STARVED_FREE_BYTES,
+                    ),
+                    expected_full,
+                    "{context}: compressor_full",
+                );
+                assert_eq!(
+                    system_pressure_level_with_starved(
+                        reading.as_ref(),
+                        &previous,
+                        &env,
+                        VECTOR_STARVED_FREE_BYTES,
+                    ),
+                    expected_level,
+                    "{context}: system_pressure_level",
+                );
+            }
+        }
+
+        fn thrashing_bases(
+            vector: &Value,
+            context: &str,
+            reading: Option<&SystemMemory>,
+            previous: &[SystemMemory],
+            env: &Env<'_>,
+        ) -> (Option<SystemMemory>, bool) {
+            let self_skipped = vector.get("name").and_then(Value::as_str)
+                == Some("previous_list_includes_self_skipped");
+            if self_skipped {
+                // Python's `previous` list holds the same reading object as the
+                // current argument and the detector skips it with `is`. Borrow
+                // the current reading into the slice to reproduce that identity
+                // check.
+                let current = reading.unwrap_or_else(|| panic!("{context}: reading is present"));
+                assert_eq!(
+                    previous.len(),
+                    1,
+                    "{context}: python previous list holds the reading itself",
+                );
+                assert_eq!(
+                    previous[0], *current,
+                    "{context}: previous[0] equals the reading",
+                );
+                let previous_slice = std::slice::from_ref(current);
+                (
+                    thrashing_base_with_starved(
+                        Some(current),
+                        previous_slice,
+                        env,
+                        VECTOR_STARVED_FREE_BYTES,
+                    ),
+                    memory_thrashing_with_starved(
+                        Some(current),
+                        previous_slice,
+                        env,
+                        VECTOR_STARVED_FREE_BYTES,
+                    ),
+                )
+            } else {
+                (
+                    thrashing_base_with_starved(reading, previous, env, VECTOR_STARVED_FREE_BYTES),
+                    memory_thrashing_with_starved(
+                        reading,
+                        previous,
+                        env,
+                        VECTOR_STARVED_FREE_BYTES,
+                    ),
+                )
+            }
+        }
+
+        fn assert_thrashing_base(
+            vector: &Value,
+            context: &str,
+            previous: &[SystemMemory],
+            actual_base: Option<&SystemMemory>,
+        ) {
+            let expected_index = match vector
+                .get("expected_base_index")
+                .unwrap_or_else(|| panic!("{context}: expected_base_index is present"))
+            {
+                Value::Null => None,
+                raw => Some(
+                    usize::try_from(raw.as_u64().unwrap_or_else(|| {
+                        panic!("{context}: expected_base_index must be an integer or null")
+                    }))
+                    .expect("base index fits in usize"),
+                ),
+            };
+            let expected_monotonic = vector
+                .get("expected_base_monotonic_s")
+                .unwrap_or_else(|| panic!("{context}: expected_base_monotonic_s is present"))
+                .as_f64();
+            match (actual_base, expected_index) {
+                (Some(base), Some(expected_index)) => {
+                    let expected_base = previous.get(expected_index).unwrap_or_else(|| {
+                        panic!("{context}: previous[{expected_index}] is present")
+                    });
+                    assert_eq!(
+                        base, expected_base,
+                        "{context}: base equals previous[{expected_index}]",
+                    );
+                    let expected_monotonic = expected_monotonic
+                        .unwrap_or_else(|| panic!("{context}: base monotonic_s is present"));
+                    assert_eq!(
+                        base.monotonic_s.to_bits(),
+                        expected_monotonic.to_bits(),
+                        "{context}: base monotonic_s",
+                    );
+                    let first_index = previous
+                        .iter()
+                        .position(|candidate| candidate == base)
+                        .unwrap_or_else(|| panic!("{context}: returned base is in previous"));
+                    assert_eq!(
+                        first_index, expected_index,
+                        "{context}: first matching base index",
+                    );
+                }
+                (None, None) => assert!(
+                    expected_monotonic.is_none(),
+                    "{context}: no base has a monotonic_s",
+                ),
+                (base, expected) => panic!(
+                    "{context}: returned base {base:?} does not match expected index {expected:?}"
+                ),
+            }
+        }
+
+        #[test]
+        fn thrashing_base_vectors_match_python() {
+            let document = vectors_document();
+            let group = "thrashing_base";
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let reading = reading_field(vector, "reading", &context);
+                let previous = previous_list(vector, "previous", &context);
+                let pairs = env_pairs(vector, &context);
+                let env = Env::pairs(&pairs);
+                let (actual_base, actual_thrashing) =
+                    thrashing_bases(vector, &context, reading.as_ref(), &previous, &env);
+                assert_thrashing_base(vector, &context, &previous, actual_base.as_ref());
+                assert_eq!(
+                    actual_thrashing,
+                    required_bool(vector, "expected_memory_thrashing", &context),
+                    "{context}: memory_thrashing",
+                );
+                assert_eq!(
+                    actual_thrashing,
+                    actual_base.is_some(),
+                    "{context}: thrashing iff a base matched",
+                );
+            }
+        }
+
+        #[test]
+        fn compressor_full_vectors_match_python() {
+            let document = vectors_document();
+            let group = "compressor_full";
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let reading = reading_field(vector, "reading", &context);
+                let previous = previous_list(vector, "previous", &context);
+                let pairs = env_pairs(vector, &context);
+                let env = Env::pairs(&pairs);
+                assert_eq!(
+                    compressor_full_with_starved(
+                        reading.as_ref(),
+                        &previous,
+                        &env,
+                        VECTOR_STARVED_FREE_BYTES,
+                    ),
+                    required_bool(vector, "expected", &context),
+                    "{context}: compressor_full",
+                );
+            }
+        }
+
+        #[test]
+        fn compressor_byte_thresholds_vectors_match_python() {
+            let document = vectors_document();
+            let group = "compressor_byte_thresholds";
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let total = required_u64(vector, "total_bytes", &context);
+                assert_eq!(
+                    compressor_full_bytes(total),
+                    required_u64(vector, "compressor_full_bytes", &context),
+                    "{context}: compressor_full_bytes",
+                );
+                assert_eq!(
+                    compressor_runaway_bytes(total),
+                    required_u64(vector, "compressor_runaway_bytes", &context),
+                    "{context}: compressor_runaway_bytes",
+                );
+            }
+        }
+
+        #[test]
+        fn compressor_runaway_vectors_match_python() {
+            let document = vectors_document();
+            let group = "compressor_runaway";
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let name = vector
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| panic!("{context}: name is present"));
+                let reading = reading_field(vector, "reading", &context);
+                let baseline = reading_field(vector, "baseline", &context);
+                let actual = if name == "same_object_false" {
+                    let current = reading
+                        .as_ref()
+                        .unwrap_or_else(|| panic!("{context}: reading is present"));
+                    let base = baseline
+                        .as_ref()
+                        .unwrap_or_else(|| panic!("{context}: baseline is present"));
+                    assert_eq!(
+                        current, base,
+                        "{context}: same-object vector carries equal reading and baseline",
+                    );
+                    compressor_runaway(Some(current), Some(current))
+                } else {
+                    compressor_runaway(reading.as_ref(), baseline.as_ref())
+                };
+                assert_eq!(
+                    actual,
+                    required_bool(vector, "expected", &context),
+                    "{context}: compressor_runaway",
+                );
+            }
+        }
+
+        #[test]
+        fn compressor_episode_vectors_match_python() {
+            let document = vectors_document();
+            let group = "compressor_episode";
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let quiet_s = required_f64(vector, "quiet_s", &context);
+                let episode = CompressorEpisode::new(quiet_s);
+                let steps = vector
+                    .get("steps")
+                    .and_then(Value::as_array)
+                    .unwrap_or_else(|| panic!("{context}: steps is a list"));
+                for (step_index, step) in steps.iter().enumerate() {
+                    let step_context = format!("{context} step {step_index}");
+                    let op = step
+                        .get("op")
+                        .and_then(Value::as_str)
+                        .unwrap_or_else(|| panic!("{step_context}: op is a string"));
+                    let reading = reading_field(step, "reading", &step_context);
+                    let expected_base = reading_field(step, "base", &step_context);
+                    match op {
+                        "note" => {
+                            assert_eq!(
+                                episode.note(reading.as_ref()),
+                                expected_base,
+                                "{step_context}: note baseline",
+                            );
+                        }
+                        "restart" => {
+                            episode.restart(reading.as_ref());
+                            let expected_last_s = step
+                                .get("last_s")
+                                .and_then(Value::as_f64)
+                                .unwrap_or_else(|| panic!("{step_context}: last_s is a number"));
+                            assert_eq!(
+                                episode.last_s(),
+                                Some(expected_last_s),
+                                "{step_context}: restart last_s",
+                            );
+                            assert_eq!(
+                                episode.note(None),
+                                expected_base,
+                                "{step_context}: baseline after restart",
+                            );
+                        }
+                        other => panic!("{step_context}: unknown op {other:?}"),
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn reading_window_vectors_match_python() {
+            let document = vectors_document();
+            let group = "reading_window";
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let window_s = required_f64(vector, "window_s", &context);
+                let mut window = ReadingWindow::new(window_s);
+                assert_eq!(
+                    window.window_s.to_bits(),
+                    window_s.to_bits(),
+                    "{context}: window_s",
+                );
+                let steps = vector
+                    .get("steps")
+                    .and_then(Value::as_array)
+                    .unwrap_or_else(|| panic!("{context}: steps is a list"));
+                for (step_index, step) in steps.iter().enumerate() {
+                    let step_context = format!("{context} step {step_index}");
+                    let added = reading_field(step, "added", &step_context);
+                    window.add(added.as_ref());
+                    let retained: Vec<f64> = window
+                        .readings()
+                        .iter()
+                        .map(|reading| reading.monotonic_s)
+                        .collect();
+                    let expected: Vec<f64> = step
+                        .get("readings_monotonic_s")
+                        .and_then(Value::as_array)
+                        .unwrap_or_else(|| panic!("{step_context}: readings_monotonic_s is a list"))
+                        .iter()
+                        .map(|value| {
+                            value.as_f64().unwrap_or_else(|| {
+                                panic!("{step_context}: readings_monotonic_s holds numbers")
+                            })
+                        })
+                        .collect();
+                    assert_eq!(
+                        retained, expected,
+                        "{step_context}: retained readings monotonic_s",
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn reclaimable_inactive_credit_vectors_match_python() {
+            let document = vectors_document();
+            let group = "reclaimable_inactive_credit_bytes";
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let reading = reading_field(vector, "reading", &context);
+                let pairs = env_pairs(vector, &context);
+                let env = Env::pairs(&pairs);
+                assert_eq!(
+                    reclaimable_credit_with_starved(
+                        reading.as_ref(),
+                        &env,
+                        VECTOR_STARVED_FREE_BYTES,
+                    ),
+                    required_u64(vector, "expected_credit_bytes", &context),
+                    "{context}: reclaimable_inactive_credit_bytes",
+                );
+            }
+        }
+
+        #[test]
+        fn effective_admission_available_vectors_match_python() {
+            let document = vectors_document();
+            let group = "effective_admission_available_bytes";
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let raw_reading = vector
+                    .get("reading")
+                    .unwrap_or_else(|| panic!("{context}: reading is present"));
+                let name = vector
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| panic!("{context}: name is present"));
+                let reading = if name == "negative_available_clamped" {
+                    let available = raw_reading
+                        .get("available_bytes")
+                        .and_then(Value::as_i64)
+                        .unwrap_or_else(|| panic!("{context}: available_bytes is an integer"));
+                    assert!(
+                        available < 0,
+                        "{context}: negative-available vector carries a signed count",
+                    );
+                    // Python's `effective_admission_available_bytes` clamps a
+                    // negative `available_bytes` to zero; `SystemMemory` stores
+                    // it as `u64`, so the fixture is mapped by applying that
+                    // documented clamp before the call.
+                    let mut object = raw_reading
+                        .as_object()
+                        .unwrap_or_else(|| panic!("{context}: reading is an object"))
+                        .clone();
+                    object.insert("available_bytes".to_owned(), Value::from(0_u64));
+                    Some(parse_reading(&Value::Object(object), &context))
+                } else {
+                    parse_optional_reading(raw_reading, &context)
+                };
+                let pairs = env_pairs(vector, &context);
+                let env = Env::pairs(&pairs);
+                assert_eq!(
+                    reclaimable_credit_with_starved(
+                        reading.as_ref(),
+                        &env,
+                        VECTOR_STARVED_FREE_BYTES,
+                    ),
+                    required_u64(vector, "expected_credit_bytes", &context),
+                    "{context}: credit",
+                );
+                assert_eq!(
+                    effective_admission_available_with_starved(
+                        reading.as_ref(),
+                        &env,
+                        VECTOR_STARVED_FREE_BYTES,
+                    ),
+                    required_u64(vector, "expected_effective_available_bytes", &context),
+                    "{context}: effective_admission_available_bytes",
+                );
+            }
+        }
+
+        #[test]
+        fn admission_shortfall_vectors_match_python() {
+            let document = vectors_document();
+            let group = "admission_shortfall_bytes";
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let reading = reading_field(vector, "reading", &context);
+                let raw_growth = required_i64(vector, "growth_bytes", &context);
+                // Python clamps negative growth to zero; the Rust API takes
+                // `u64`, so apply that documented clamp.
+                let growth =
+                    u64::try_from(raw_growth.max(0)).expect("clamped growth is non-negative");
+                let floor = match vector
+                    .get("floor")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| panic!("{context}: floor is a string"))
+                {
+                    "shed" => Floor::Shed,
+                    "abort" => Floor::Abort,
+                    other => panic!("{context}: unknown floor {other:?}"),
+                };
+                let pairs = env_pairs(vector, &context);
+                let env = Env::pairs(&pairs);
+                assert_eq!(
+                    admission_shortfall_with_starved(
+                        reading.as_ref(),
+                        growth,
+                        floor,
+                        &env,
+                        VECTOR_STARVED_FREE_BYTES,
+                    ),
+                    required_u64(vector, "expected_shortfall_bytes", &context),
+                    "{context}: admission_shortfall_bytes",
+                );
+            }
+        }
+
+        #[test]
+        fn parse_bytes_vectors_match_python() {
+            let document = vectors_document();
+            let group = "parse_bytes";
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let raw = vector
+                    .get("raw")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| panic!("{context}: raw is a string"));
+                let expected = match vector
+                    .get("expected_bytes")
+                    .unwrap_or_else(|| panic!("{context}: expected_bytes is present"))
+                {
+                    Value::Null => None,
+                    value => Some(value.as_i64().unwrap_or_else(|| {
+                        panic!("{context}: expected_bytes must be an integer or null")
+                    })),
+                };
+                assert_eq!(
+                    parse_bytes(raw),
+                    expected,
+                    "{context}: parse_bytes({raw:?})",
+                );
+            }
+        }
+
+        #[test]
+        fn system_memory_guard_enabled_vectors_match_python() {
+            let document = vectors_document();
+            let group = "system_memory_guard_enabled";
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let raw = vector
+                    .get("env_value")
+                    .unwrap_or_else(|| panic!("{context}: env_value is present"));
+                let pairs: Vec<(&str, &str)> = match raw {
+                    Value::Null => Vec::new(),
+                    Value::String(value) => vec![(SYSTEM_MEMORY_GUARD_ENV, value.as_str())],
+                    other => panic!("{context}: env_value must be a string or null, got {other}"),
+                };
+                let env = Env::pairs(&pairs);
+                assert_eq!(
+                    guard_enabled_from(env.get(SYSTEM_MEMORY_GUARD_ENV).as_deref()),
+                    required_bool(vector, "expected", &context),
+                    "{context}: system_memory_guard_enabled",
+                );
+            }
+        }
+
+        #[test]
+        fn read_system_memory_rehearsal_vectors_match_python() {
+            let document = vectors_document();
+            let group = "read_system_memory_rehearsal";
+            let vectors = group_vectors(&document, group);
+            let passthrough = vectors
+                .iter()
+                .find(|vector| {
+                    vector.get("name").and_then(Value::as_str) == Some("no_rehearsal_passthrough")
+                })
+                .unwrap_or_else(|| panic!("{group}: no_rehearsal_passthrough vector is present"));
+            let synthetic = parse_reading(
+                passthrough
+                    .get("expected")
+                    .unwrap_or_else(|| panic!("{group}: synthetic reader reading is present")),
+                "read_system_memory_rehearsal synthetic reader",
+            );
+            // The JSON records the injected reader only through the
+            // passthrough expected reading. Rehearsal keeps the reader's
+            // total, file-backed, wired, compressor, swap and clock fields
+            // (only the supply, free floor and optional breakdown change), so
+            // every non-null expected reading must agree with that synthetic
+            // reader on those counters.
+            for (index, vector) in vectors.iter().enumerate() {
+                let context = label(group, index, vector);
+                let name = vector
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| panic!("{context}: name is present"));
+                let pairs = env_pairs(vector, &context);
+                let env = Env::pairs(&pairs);
+                let expected = reading_field(vector, "expected", &context);
+                if let Some(expected) = expected.as_ref() {
+                    assert_eq!(
+                        expected.total_bytes, synthetic.total_bytes,
+                        "{context}: synthetic total_bytes",
+                    );
+                    assert_eq!(
+                        expected.file_backed_bytes, synthetic.file_backed_bytes,
+                        "{context}: synthetic file_backed_bytes",
+                    );
+                    assert_eq!(
+                        expected.wired_bytes, synthetic.wired_bytes,
+                        "{context}: synthetic wired_bytes",
+                    );
+                    assert_eq!(
+                        expected.compressor_bytes, synthetic.compressor_bytes,
+                        "{context}: synthetic compressor_bytes",
+                    );
+                    assert_eq!(
+                        expected.swap_used_bytes, synthetic.swap_used_bytes,
+                        "{context}: synthetic swap_used_bytes",
+                    );
+                    assert_eq!(
+                        expected.monotonic_s.to_bits(),
+                        synthetic.monotonic_s.to_bits(),
+                        "{context}: synthetic monotonic_s",
+                    );
+                }
+                let actual = match name {
+                    "reader_none_returns_none" | "reader_raises_returns_none" => {
+                        // Python's `reader=None` and reader-raises vectors both
+                        // map to the Rust probe contract: the platform reader
+                        // returns None when the kernel read fails and
+                        // `read_system_memory_with` propagates None.
+                        let reader = || None::<SystemMemory>;
+                        read_system_memory_with(&env, &reader)
+                    }
+                    "no_rehearsal_passthrough"
+                    | "rehearsal_8g"
+                    | "rehearsal_above_total"
+                    | "rehearsal_zero"
+                    | "disabled_returns_none" => {
+                        let reader = || Some(synthetic.clone());
+                        read_system_memory_with(&env, &reader)
+                    }
+                    other => panic!("{context}: unhandled read_system_memory vector {other:?}"),
+                };
+                assert_eq!(actual, expected, "{context}: read_system_memory");
+            }
+        }
+
+        #[test]
+        fn to_dict_vectors_match_python() {
+            let document = vectors_document();
+            let group = "to_dict";
+            for (index, vector) in group_vectors(&document, group).iter().enumerate() {
+                let context = label(group, index, vector);
+                let reading = parse_reading(
+                    vector
+                        .get("reading")
+                        .unwrap_or_else(|| panic!("{context}: reading is present")),
+                    &context,
+                );
+                let pairs = env_pairs(vector, &context);
+                let env = Env::pairs(&pairs);
+                let actual = reading.to_json_with_starved(&env, VECTOR_STARVED_FREE_BYTES);
+                let expected = vector
+                    .get("expected")
+                    .unwrap_or_else(|| panic!("{context}: expected is present"));
+                let actual_keys: Vec<&str> = actual
+                    .as_object()
+                    .unwrap_or_else(|| panic!("{context}: to_dict is an object"))
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                let expected_keys: Vec<&str> = expected
+                    .as_object()
+                    .unwrap_or_else(|| panic!("{context}: expected is an object"))
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                assert_eq!(actual_keys, expected_keys, "{context}: to_dict key order");
+                assert_eq!(&actual, expected, "{context}: to_dict payload");
+            }
         }
     }
 }

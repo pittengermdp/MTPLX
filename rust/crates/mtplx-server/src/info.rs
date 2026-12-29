@@ -51,24 +51,19 @@ pub(crate) fn unix_seconds() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64())
 }
 
-/// The context window the server serves: the engine's loaded limit, else
-/// the requested `MTPLX_CONTEXT_LIMIT` capped by the pack's maximum during
-/// the load. Python reports the configured window before the model is ready.
+/// The context window the server serves: the engine's final limit once it
+/// reports ready, else the initial limit it loads with (the explicit
+/// `MTPLX_CONTEXT_LIMIT` window, or the pack's maximum, else the default).
+/// The startup memory plan selects the final window for a non-explicit
+/// setting, so the loaded limit and the reported window agree once ready.
 pub(crate) fn context_window(state: &AppState) -> usize {
     if let Some(limit) = state.backend.status().context_limit {
         return limit;
     }
-    let asked = std::env::var("MTPLX_CONTEXT_LIMIT")
-        .ok()
-        .and_then(|value| value.trim().parse::<usize>().ok())
-        .filter(|&value| value > 0)
-        .unwrap_or(mtplx_engine::DEFAULT_CONTEXT_LIMIT);
-    let asked = state
-        .pack_facts
-        .max_position_embeddings
-        .filter(|&maximum| maximum > 0)
-        .map_or(asked, |maximum| asked.min(maximum));
-    asked.min(usize::try_from(i32::MAX).unwrap_or(usize::MAX))
+    let setting = std::env::var("MTPLX_CONTEXT_LIMIT").ok();
+    let model_max = state.pack_facts.max_position_embeddings.unwrap_or(0);
+    mtplx_engine::context_limit_from(setting.as_deref(), model_max)
+        .unwrap_or(mtplx_engine::DEFAULT_CONTEXT_LIMIT)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -714,13 +709,20 @@ pub(crate) fn memory_plan_typed(state: &AppState) -> mtplx_engine::memory_plan::
                 .get("unified_memory_bytes")
                 .and_then(Value::as_u64)
         });
+    // Python passes requested_context only when the operator explicitly
+    // requested the window or --allow-swap is on; otherwise the plan
+    // resolves the default from the fit. The engine's startup plan uses the
+    // same rule and carries the same budget.
+    let requested_context = (status.context_explicit || state.allow_swap())
+        .then(|| u64::try_from(context_window(state)).unwrap_or(u64::MAX));
     let options = PackPlanOptions {
         total_ram_bytes,
+        memory_budget_bytes: status.memory_budget_bytes,
         usable_bytes_override: caps
             .map(|caps| caps.memory_limit_bytes)
             .filter(|bytes| *bytes > 0),
         usable_bytes_explicit: caps.is_some_and(|caps| caps.memory_limit_source == "env"),
-        requested_context: Some(u64::try_from(context_window(state)).unwrap_or(u64::MAX)),
+        requested_context,
         block_drafter_weight_bytes: status.block_drafter_resident_bytes,
         sparse_prefill: sparse_prefill_enabled(),
         wired_limit_bytes: None,
@@ -877,7 +879,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     body.insert("warmup".into(), warmup_receipt(&engine));
     body.insert("metal_memory_caps".into(), memory_caps_receipt(&engine));
     body.insert("memory_plan".into(), memory_plan(&state));
-    body.insert("allow_swap".into(), json!(false));
+    body.insert("allow_swap".into(), json!(state.allow_swap()));
     state.pressure.write_health_fields(&mut body);
     body.insert(
         "compute_mode".into(),
@@ -1200,7 +1202,7 @@ async fn snapshot(state: &AppState) -> Value {
         "session_bank": session_bank,
         "mem": memory(state),
         "memory_plan": memory_plan(state),
-        "allow_swap": false,
+        "allow_swap": state.allow_swap(),
         "settings": crate::settings_view::current(state),
         "machine": telemetry.machine,
         "thermal": thermal,
@@ -1376,6 +1378,8 @@ pub(crate) async fn metrics_stream(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use mtplx_engine::EngineStatus;
     use serde_json::{Value, json};
 
@@ -1471,9 +1475,9 @@ mod tests {
         );
     }
 
-    /// A server over the fake backend with sandboxed fans, or `None`
-    /// without the pack.
-    fn fan_state() -> Option<std::sync::Arc<crate::AppState>> {
+    /// The Qwen4 pack the info routes' tests build a fake server for, or
+    /// `None` without it.
+    fn pack_dir() -> Option<std::path::PathBuf> {
         let pack = std::env::var_os("MTPLX_PARITY_PACK").map_or_else(
             || {
                 std::path::Path::new(&std::env::var_os("HOME").unwrap_or_default())
@@ -1481,21 +1485,75 @@ mod tests {
             },
             std::path::PathBuf::from,
         );
-        if mtplx_pack::tokenizer_json_path(&pack).is_err() {
-            eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
-            return None;
-        }
-        let tokenizer =
-            std::sync::Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the tokenizer loads"));
-        let backend = std::sync::Arc::new(crate::FakeBackend::new(tokenizer, &pack));
-        let state = crate::AppState::with_backend(&pack, None, backend).expect("the state builds");
+        mtplx_pack::tokenizer_json_path(&pack)
+            .is_ok()
+            .then_some(pack)
+    }
+
+    fn sandbox_fans(state: &crate::AppState) {
         state.set_fans(crate::thermal::Fans::from_lookup(|key| match key {
             "HOME" => Some("/nonexistent".to_owned()),
             "PATH" => Some(String::new()),
             "MTPLX_THERMALFORGE_FORBID_LIVE" => Some("1".to_owned()),
             _ => None,
         }));
+    }
+
+    /// A server over the fake backend with sandboxed fans, or `None`
+    /// without the pack.
+    fn fan_state() -> Option<Arc<crate::AppState>> {
+        let Some(pack) = pack_dir() else {
+            eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+            return None;
+        };
+        let tokenizer = Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the tokenizer loads"));
+        let backend = Arc::new(crate::FakeBackend::new(tokenizer, &pack));
+        let state = crate::AppState::with_backend(&pack, None, backend).expect("the state builds");
+        sandbox_fans(&state);
         Some(state)
+    }
+
+    /// A backend whose status is the test's, delegating requests to the fake.
+    struct FixedStatus {
+        inner: crate::FakeBackend,
+        status: EngineStatus,
+    }
+
+    impl crate::Backend for FixedStatus {
+        fn submit(&self, request: mtplx_engine::Request) -> mtplx_engine::Result<()> {
+            crate::Backend::submit(&self.inner, request)
+        }
+
+        fn status(&self) -> EngineStatus {
+            self.status.clone()
+        }
+
+        fn tokenizer(&self) -> &Arc<tokenizers::Tokenizer> {
+            crate::Backend::tokenizer(&self.inner)
+        }
+    }
+
+    /// A server over `status` with sandboxed fans and the startup
+    /// `allow_swap` state set explicitly.
+    fn status_state(
+        pack: &std::path::Path,
+        status: EngineStatus,
+        allow_swap: bool,
+    ) -> Arc<crate::AppState> {
+        let tokenizer = Arc::new(mtplx_engine::load_tokenizer(pack).expect("the tokenizer loads"));
+        let backend = Arc::new(FixedStatus {
+            inner: crate::FakeBackend::new(Arc::clone(&tokenizer), pack),
+            status,
+        });
+        let state = crate::AppState::with_backend_allow_swap(
+            pack,
+            None,
+            backend as Arc<dyn crate::Backend>,
+            allow_swap,
+        )
+        .expect("the state builds");
+        sandbox_fans(&state);
+        state
     }
 
     #[test]
@@ -1503,6 +1561,9 @@ mod tests {
         let Some(state) = fan_state() else { return };
         let plan = super::memory_plan_typed(&state);
         assert!(plan.available, "{:?}", plan.unavailable_reason);
+        // The fake backend's status predates context_explicit, so its fixed
+        // window reads as the requested one: the plan and the reported
+        // context window agree on 262,144.
         assert_eq!(
             plan.context_window_resolved,
             u64::try_from(super::context_window(&state)).unwrap_or(u64::MAX)
@@ -1512,6 +1573,174 @@ mod tests {
         assert!(plan.kv_bytes_per_token >= 20_480);
         assert!(plan.bank_idle_max_bytes >= 1 << 30);
         assert!(plan.notes.iter().all(|note| !note.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn health_and_snapshot_report_the_engine_plan_window_and_allow_swap() {
+        let Some(pack) = pack_dir() else { return };
+        let gib = 1_u64 << 30;
+        let total_ram = 137_438_953_472_u64;
+        let limit = 96_636_764_160_u64;
+        let budget = 48 * gib;
+        let window = 262_144_u64;
+        let drafter = 421_022_208_u64;
+        let mut status: EngineStatus = serde_json::from_value(json!({
+            "state": "ready",
+            "pack": pack.display().to_string(),
+            "context_limit": window,
+            "context_explicit": true,
+            "allow_swap": true,
+            "memory_budget_bytes": budget,
+            "block_drafter_resident_bytes": drafter,
+            "memory_caps": {
+                "applied": true,
+                "total_ram_bytes": total_ram,
+                "memory_limit_bytes": limit,
+                "memory_limit_source": "default",
+                "wired_limit_bytes": 82_463_372_083_u64,
+                "wired_limit_requested_bytes": null,
+                "system_wired_limit_bytes": null,
+                "error": null,
+            },
+        }))
+        .expect("a status with caps parses");
+        let options = mtplx_engine::memory_plan::PackPlanOptions {
+            total_ram_bytes: Some(total_ram),
+            memory_budget_bytes: Some(budget),
+            usable_bytes_override: Some(limit),
+            usable_bytes_explicit: false,
+            requested_context: Some(window),
+            block_drafter_weight_bytes: Some(drafter),
+            sparse_prefill: mtplx_engine::memory_plan::sparse_prefill_enabled(),
+            wired_limit_bytes: None,
+        };
+        let stored = mtplx_engine::memory_plan::plan_pack(&pack, &options);
+        assert!(stored.available, "{:?}", stored.unavailable_reason);
+        assert_eq!(stored.memory_budget_bytes, Some(budget));
+        assert_eq!(stored.usable_bytes, 38_654_705_664);
+        assert_eq!(stored.context_window_resolved, window);
+        assert!(stored.context_machine_bound);
+        assert_eq!(
+            stored.context_overcommitted,
+            window > stored.context_window_fit
+        );
+        status.memory_plan = Some(stored.clone());
+
+        let state = status_state(&pack, status.clone(), true);
+        let health = super::health(axum::extract::State(Arc::clone(&state)))
+            .await
+            .0;
+        assert_eq!(health["context_window"], json!(window));
+        assert_eq!(health["allow_swap"], json!(true));
+        assert_eq!(
+            health["memory_plan"],
+            serde_json::to_value(&stored).expect("plan JSON")
+        );
+        let snapshot = super::snapshot(&state).await;
+        assert_eq!(snapshot["context_window"], json!(window));
+        assert_eq!(snapshot["allow_swap"], json!(true));
+        assert_eq!(
+            snapshot["memory_plan"],
+            serde_json::to_value(&stored).expect("plan JSON")
+        );
+
+        // Recomputing from the same status fields (no stored plan) matches
+        // the engine's stored final plan.
+        let mut unplanned = status.clone();
+        unplanned.memory_plan = None;
+        let recomputed = super::memory_plan_typed(&status_state(&pack, unplanned, true));
+        assert_eq!(recomputed, stored);
+
+        // Without an explicit window or --allow-swap, the same fields
+        // recompute the fit-shaped default plan, and health/snapshot report
+        // it with allow_swap off.
+        let fit = mtplx_engine::memory_plan::plan_pack(
+            &pack,
+            &mtplx_engine::memory_plan::PackPlanOptions {
+                requested_context: None,
+                ..options.clone()
+            },
+        );
+        assert_eq!(fit.context_window_resolved, fit.context_window_fit);
+
+        // --allow-swap without an explicit window keeps the model maximum:
+        // the server's recomputed plan requests it and reports the
+        // overcommit honestly.
+        let model_max = serde_json::from_str::<Value>(
+            &std::fs::read_to_string(pack.join("config.json")).expect("the pack config"),
+        )
+        .ok()
+        .and_then(|config| {
+            config
+                .pointer("/text_config/max_position_embeddings")
+                .or_else(|| config.get("max_position_embeddings"))
+                .and_then(Value::as_u64)
+        });
+        if let Some(model_max) = model_max {
+            let swap_plan = mtplx_engine::memory_plan::plan_pack(
+                &pack,
+                &mtplx_engine::memory_plan::PackPlanOptions {
+                    requested_context: Some(model_max),
+                    ..options
+                },
+            );
+            assert_eq!(swap_plan.context_window_resolved, model_max);
+            assert_eq!(
+                swap_plan.context_overcommitted,
+                model_max > swap_plan.context_window_fit
+            );
+            let mut swap_status = status.clone();
+            swap_status.context_limit = Some(usize::try_from(model_max).unwrap_or(usize::MAX));
+            swap_status.context_explicit = false;
+            swap_status.allow_swap = true;
+            swap_status.memory_plan = None;
+            let swap_state = status_state(&pack, swap_status, true);
+            let health = super::health(axum::extract::State(Arc::clone(&swap_state)))
+                .await
+                .0;
+            assert_eq!(health["context_window"], json!(model_max));
+            assert_eq!(health["allow_swap"], json!(true));
+            assert_eq!(
+                health["memory_plan"],
+                serde_json::to_value(&swap_plan).expect("swap plan JSON")
+            );
+            let snapshot = super::snapshot(&swap_state).await;
+            assert_eq!(snapshot["context_window"], json!(model_max));
+            assert_eq!(snapshot["allow_swap"], json!(true));
+            assert_eq!(
+                snapshot["memory_plan"],
+                serde_json::to_value(&swap_plan).expect("swap plan JSON")
+            );
+            assert_eq!(super::memory_plan_typed(&swap_state), swap_plan);
+        }
+
+        let mut default_status = status;
+        default_status.context_limit =
+            Some(usize::try_from(fit.context_window_resolved).unwrap_or(usize::MAX));
+        default_status.context_explicit = false;
+        default_status.allow_swap = false;
+        default_status.memory_plan = None;
+        let default_state = status_state(&pack, default_status, false);
+        let health = super::health(axum::extract::State(Arc::clone(&default_state)))
+            .await
+            .0;
+        assert_eq!(health["context_window"], json!(fit.context_window_resolved));
+        assert_eq!(health["allow_swap"], json!(false));
+        assert_eq!(
+            health["memory_plan"],
+            serde_json::to_value(&fit).expect("fit JSON")
+        );
+        let snapshot = super::snapshot(&default_state).await;
+        assert_eq!(
+            snapshot["context_window"],
+            json!(fit.context_window_resolved)
+        );
+        assert_eq!(snapshot["allow_swap"], json!(false));
+        assert_eq!(
+            snapshot["memory_plan"],
+            serde_json::to_value(&fit).expect("fit JSON")
+        );
+        assert_eq!(super::memory_plan_typed(&default_state), fit);
     }
 
     #[tokio::test]

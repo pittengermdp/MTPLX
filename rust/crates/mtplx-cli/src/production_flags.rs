@@ -68,6 +68,15 @@ pub struct ProductionFlags {
     /// The context window, in tokens.
     #[arg(long = "context-window")]
     pub context_window: Option<usize>,
+    /// Simulated total RAM envelope for memory planning, e.g. 48G. Defaults
+    /// to MTPLX_MEMORY_BUDGET when set; unset auto-sizes from machine RAM.
+    #[arg(long = "memory-budget")]
+    pub memory_budget: Option<String>,
+    /// Serve past this machine's memory fit when choosing the default
+    /// context window and reading the memory plan: the default window is
+    /// the model's own maximum again. MTPLX_ALLOW_SWAP=1 is the env form.
+    #[arg(long = "allow-swap")]
+    pub allow_swap: bool,
     /// The SSD session cache's maximum size (`auto`).
     #[arg(long = "ssd-session-cache-max-size")]
     pub ssd_session_cache_max_size: Option<String>,
@@ -260,6 +269,7 @@ impl ProductionFlags {
         {
             bail!("--context-window must be at least 4096");
         }
+        self.resolved_memory_budget()?;
         if let Some(tokens) = self.prefill_chunk_tokens
             && tokens == 0
         {
@@ -295,6 +305,35 @@ impl ProductionFlags {
             "mtp" => Ok((if mtp_depth > 0 { mtp_depth } else { 2 }, block_width)),
             "block-drafter" => Ok((mtp_depth, if block_width > 0 { block_width } else { 8 })),
             other => bail!("unknown --generation-mode {other}; expected ar, mtp or block-drafter"),
+        }
+    }
+
+    /// The positive memory budget `--memory-budget` or
+    /// `MTPLX_MEMORY_BUDGET` selects, parsed like Python's server
+    /// `_parse_byte_limit`. Zero and negative values mean no budget; a value
+    /// that is not a byte size is refused.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a value Python's parser would refuse, or one that does not
+    /// fit `u64`.
+    pub fn resolved_memory_budget(&self) -> Result<Option<u64>> {
+        let (source, raw) = match self.memory_budget.as_deref().filter(|raw| !raw.is_empty()) {
+            Some(raw) => ("--memory-budget", raw.to_owned()),
+            None => match std::env::var(mtplx_engine::memory_plan::MEMORY_BUDGET_ENV) {
+                Ok(raw) => ("MTPLX_MEMORY_BUDGET", raw),
+                Err(_) => return Ok(None),
+            },
+        };
+        match mtplx_engine::memory_plan::parse_byte_limit(&raw) {
+            Ok(Some(bytes)) if bytes > 0 => {
+                let Ok(bytes) = u64::try_from(bytes) else {
+                    bail!("{source} {raw:?} does not fit a byte count");
+                };
+                Ok(Some(bytes))
+            }
+            Ok(_) => Ok(None),
+            Err(error) => bail!("{source} {raw:?}: {error}"),
         }
     }
 
@@ -377,7 +416,8 @@ impl ProductionFlags {
     ///
     /// # Errors
     ///
-    /// Fails for a context window or prefilling size the engine cannot use.
+    /// Fails for a context window, memory budget or prefilling size the
+    /// engine cannot use.
     pub fn apply_environment(&self) -> Result<()> {
         let set = |name: &str, value: String| {
             // SAFETY: `serve` calls this on the main thread before the async
@@ -387,6 +427,28 @@ impl ProductionFlags {
         };
         if let Some(tokens) = self.context_window {
             set("MTPLX_CONTEXT_LIMIT", tokens.to_string());
+        }
+        // The flag is the public surface; the environment is the plumbing the
+        // engine and server read once at startup, as Python writes its
+        // parsed budget back into MTPLX_MEMORY_BUDGET.
+        if self
+            .memory_budget
+            .as_deref()
+            .is_some_and(|raw| !raw.is_empty())
+        {
+            let budget = self.resolved_memory_budget()?;
+            set(
+                mtplx_engine::memory_plan::MEMORY_BUDGET_ENV,
+                budget.map_or_else(|| "0".to_owned(), |bytes| bytes.to_string()),
+            );
+        } else if let Some(budget) = self.resolved_memory_budget()? {
+            set(
+                mtplx_engine::memory_plan::MEMORY_BUDGET_ENV,
+                budget.to_string(),
+            );
+        }
+        if self.allow_swap {
+            set(mtplx_engine::memory_plan::ALLOW_SWAP_ENV, "1".to_owned());
         }
         if let Some(mode) = &self.fan_mode {
             set("MTPLX_FAN_MODE", mode.clone());
@@ -467,5 +529,80 @@ impl ProductionFlags {
             payload.insert("max_response_tokens".into(), json!(value));
         }
         mtplx_api::settings::validate_update(&payload).map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProductionFlags;
+
+    #[test]
+    fn memory_budget_parses_like_pythons_byte_limit() {
+        let budget = |raw: &str| {
+            ProductionFlags {
+                memory_budget: Some(raw.to_owned()),
+                ..ProductionFlags::default()
+            }
+            .resolved_memory_budget()
+        };
+        assert_eq!(budget("48G").expect("48G"), Some(48 * (1_u64 << 30)));
+        assert_eq!(budget("48GB").expect("48GB"), Some(48 * (1_u64 << 30)));
+        assert_eq!(budget("48GiB").expect("48GiB"), Some(48 * (1_u64 << 30)));
+        assert_eq!(budget("1.5GiB").expect("1.5GiB"), Some(1_610_612_736));
+        assert_eq!(budget("0").expect("zero"), None);
+        assert_eq!(budget("-5G").expect("negative"), None);
+        assert!(budget("lots").is_err());
+        assert!(
+            ProductionFlags {
+                memory_budget: Some("48G".to_owned()),
+                ..ProductionFlags::default()
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            ProductionFlags {
+                memory_budget: Some("lots".to_owned()),
+                ..ProductionFlags::default()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn memory_budget_and_allow_swap_reach_the_engine_environment() {
+        let budget_env = mtplx_engine::memory_plan::MEMORY_BUDGET_ENV;
+        let swap_env = mtplx_engine::memory_plan::ALLOW_SWAP_ENV;
+        let previous_budget = std::env::var_os(budget_env);
+        let previous_swap = std::env::var_os(swap_env);
+        let flags = ProductionFlags {
+            memory_budget: Some("48G".to_owned()),
+            allow_swap: true,
+            ..ProductionFlags::default()
+        };
+        flags.validate().expect("the flags validate");
+        let applied = flags.apply_environment();
+        let observed = (std::env::var(budget_env).ok(), std::env::var(swap_env).ok());
+        // SAFETY: this test is the only writer of these two variables in the
+        // CLI test binary; restoring them leaves the harness environment as
+        // it was for any later reader.
+        unsafe {
+            match &previous_budget {
+                Some(value) => std::env::set_var(budget_env, value),
+                None => std::env::remove_var(budget_env),
+            }
+            match &previous_swap {
+                Some(value) => std::env::set_var(swap_env, value),
+                None => std::env::remove_var(swap_env),
+            }
+        }
+        applied.expect("the flags apply");
+        assert_eq!(
+            observed.0,
+            Some((48 * (1_u64 << 30)).to_string()),
+            "the parsed flag is published as canonical bytes"
+        );
+        assert_eq!(observed.1, Some("1".to_owned()));
     }
 }

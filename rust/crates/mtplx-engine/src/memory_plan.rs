@@ -41,6 +41,174 @@ const QSA_TRANSIENT_LIVE_LAYERS: u64 = 4;
 /// The QSA prefill transient's fixed bytes-per-element term.
 const QSA_TRANSIENT_BYTES_PER_ELEM: f64 = 4.75;
 
+/// The environment variable the CLI publishes `--memory-budget` through.
+pub const MEMORY_BUDGET_ENV: &str = "MTPLX_MEMORY_BUDGET";
+/// The environment variable the CLI publishes `--allow-swap` through.
+pub const ALLOW_SWAP_ENV: &str = "MTPLX_ALLOW_SWAP";
+
+/// Byte-size suffixes from Python's server `_parse_byte_limit`, longest
+/// first so `kib` wins over `b` and `gb` wins over `b`. Every multiplier is
+/// a binary power (`1024**n`); `b` is bytes.
+const BYTE_LIMIT_SUFFIXES: [(&str, f64); 13] = [
+    ("tib", 1_099_511_627_776.0),
+    ("gib", 1_073_741_824.0),
+    ("mib", 1_048_576.0),
+    ("kib", 1024.0),
+    ("tb", 1_099_511_627_776.0),
+    ("gb", 1_073_741_824.0),
+    ("mb", 1_048_576.0),
+    ("kb", 1024.0),
+    ("t", 1_099_511_627_776.0),
+    ("g", 1_073_741_824.0),
+    ("m", 1_048_576.0),
+    ("k", 1024.0),
+    ("b", 1.0),
+];
+
+/// Parse a byte size with Python's server `_parse_byte_limit`.
+///
+/// This is the parser behind `--memory-budget` / `MTPLX_MEMORY_BUDGET` and
+/// the host-allowance override, not the planner's internal
+/// `parse_memory_limit_bytes` ([`crate::memory::parse_size`], which reads
+/// `MTPLX_MEMORY_LIMIT_BYTES`): this one strips underscores, accepts a bare
+/// `b` suffix and a unitless float or exponent (`1e3`), and truncates toward
+/// zero. Suffixes are tried longest first, so `kib` wins over `b`, and every
+/// unit is a binary power (`1024**n`). An empty or blank string is
+/// `Ok(None)`; text Python's `float` or `int` would refuse (including
+/// non-finite values) is `Err`; a value outside `i128` is `Err` where
+/// Python's arbitrary-precision integer would answer. Negative and zero
+/// values are returned; [`parse_memory_budget`] rejects them.
+///
+/// # Errors
+///
+/// Fails for text that is not a byte size or does not fit `i128`.
+pub fn parse_byte_limit(raw: &str) -> std::result::Result<Option<i128>, String> {
+    let text = raw.trim().to_lowercase().replace('_', "");
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let (number, multiplier) = BYTE_LIMIT_SUFFIXES
+        .iter()
+        .find_map(|(suffix, multiplier)| {
+            text.strip_suffix(suffix)
+                .map(|number| (number, *multiplier))
+        })
+        .unwrap_or((text.as_str(), 1.0));
+    let number = number.trim();
+    let parsed = number
+        .parse::<f64>()
+        .map_err(|_| format!("{raw:?} is not a byte size"))?;
+    let scaled = parsed * multiplier;
+    if !scaled.is_finite() {
+        return Err(format!("{raw:?} is not a finite byte size"));
+    }
+    let truncated = scaled.trunc();
+    // `i128::MAX as f64` rounds up to 2^127, so any finite double at or
+    // above it is past the integer range; the cast saturates otherwise.
+    if truncated < i128::MIN as f64 || truncated >= i128::MAX as f64 {
+        return Err(format!("{raw:?} does not fit a byte count"));
+    }
+    Ok(Some(truncated as i128))
+}
+
+/// `--memory-budget` / `MTPLX_MEMORY_BUDGET` as Python's
+/// `_memory_budget_bytes` reads it: a positive byte count from
+/// `_parse_byte_limit`, else `None` (empty, zero, negative, unparseable, or
+/// too large for `u64`).
+#[must_use]
+pub fn parse_memory_budget(raw: &str) -> Option<u64> {
+    match parse_byte_limit(raw) {
+        Ok(Some(bytes)) if bytes > 0 => u64::try_from(bytes).ok(),
+        _ => None,
+    }
+}
+
+/// The positive budget `MTPLX_MEMORY_BUDGET` names, if any.
+#[must_use]
+pub fn memory_budget_from_env() -> Option<u64> {
+    std::env::var(MEMORY_BUDGET_ENV)
+        .ok()
+        .and_then(|raw| parse_memory_budget(&raw))
+}
+
+/// The budget to plan with: an explicit positive value wins, `None` falls
+/// back to `MTPLX_MEMORY_BUDGET`, and `Some(0)` means no budget (as Python's
+/// explicit `memory_budget_bytes=0` does).
+fn resolve_memory_budget(explicit: Option<u64>, env_raw: Option<&str>) -> Option<u64> {
+    match explicit {
+        Some(bytes) => (bytes > 0).then_some(bytes),
+        None => env_raw.and_then(parse_memory_budget),
+    }
+}
+
+/// The planning-RAM budget from an explicit option, else
+/// `MTPLX_MEMORY_BUDGET`. `None` means unset, so the engine startup plan and
+/// the server's recomputed plan apply the same flag/environment precedence.
+#[must_use]
+pub fn effective_memory_budget_bytes(explicit: Option<u64>) -> Option<u64> {
+    let env = if explicit.is_none() {
+        std::env::var(MEMORY_BUDGET_ENV).ok()
+    } else {
+        None
+    };
+    resolve_memory_budget(explicit, env.as_deref())
+}
+
+/// Python's `_planning_ram_bytes`: the host RAM the engine plans for, clamped
+/// by the memory budget. When RAM is unknown the budget is still usable.
+#[must_use]
+pub fn planning_ram_bytes(
+    total_ram_bytes: Option<u64>,
+    memory_budget_bytes: Option<u64>,
+) -> Option<u64> {
+    let total = total_ram_bytes.filter(|bytes| *bytes > 0);
+    let budget = memory_budget_bytes.filter(|bytes| *bytes > 0);
+    match (total, budget) {
+        (Some(total), Some(budget)) => Some(total.min(budget)),
+        (Some(total), None) => Some(total),
+        (None, Some(budget)) => Some(budget),
+        (None, None) => None,
+    }
+}
+
+/// Python's `effective_planning_ram_bytes`: planning RAM with an explicit
+/// budget, else `MTPLX_MEMORY_BUDGET` parsed with the server's
+/// `_parse_byte_limit`.
+#[must_use]
+pub fn effective_planning_ram_bytes(
+    total_ram_bytes: Option<u64>,
+    memory_budget_bytes: Option<u64>,
+) -> Option<u64> {
+    let env = if memory_budget_bytes.is_none() {
+        std::env::var(MEMORY_BUDGET_ENV).ok()
+    } else {
+        None
+    };
+    planning_ram_bytes(
+        total_ram_bytes,
+        resolve_memory_budget(memory_budget_bytes, env.as_deref()),
+    )
+}
+
+/// Python's `_allow_swap_enabled`: `--allow-swap` publishes `MTPLX_ALLOW_SWAP=1`,
+/// or an inherited value of `1`, `true`, `yes` or `on` (any case, trimmed)
+/// turns it on. Every other value is off.
+#[must_use]
+pub fn allow_swap_enabled(raw: Option<&str>) -> bool {
+    raw.is_some_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+/// Whether `MTPLX_ALLOW_SWAP` turns `--allow-swap` on.
+#[must_use]
+pub fn allow_swap_from_env() -> bool {
+    allow_swap_enabled(std::env::var(ALLOW_SWAP_ENV).ok().as_deref())
+}
+
 /// Qwen4 family defaults when a released checkpoint omits class fields.
 #[derive(Clone, Copy, Default)]
 struct FamilyDefaults {
@@ -305,6 +473,9 @@ impl Default for PlanInputs {
 pub struct PackPlanOptions {
     /// Physical RAM.
     pub total_ram_bytes: Option<u64>,
+    /// Simulated total-RAM budget (`--memory-budget` / `MTPLX_MEMORY_BUDGET`).
+    /// `None` reads the environment; `Some(0)` means no budget.
+    pub memory_budget_bytes: Option<u64>,
     /// Metal allocator limit.
     pub usable_bytes_override: Option<u64>,
     /// Whether the operator set the allocator limit.
@@ -362,13 +533,14 @@ pub fn plan_pack(pack: &Path, options: &PackPlanOptions) -> MemoryPlan {
     let block_drafter_bytes = options
         .block_drafter_weight_bytes
         .map_or(0, |bytes| bytes.saturating_add(BLOCK_DRAFTER_RING_KV_BYTES));
+    let memory_budget_bytes = effective_memory_budget_bytes(options.memory_budget_bytes);
     let plan_inputs = PlanInputs {
         total_ram_bytes: options.total_ram_bytes,
         model_weights_bytes: Some(model_weights_bytes(pack)).filter(|bytes| *bytes > 0),
         kv_bytes_per_token: kv,
         model_max_context: usize_value(text, "max_position_embeddings"),
         requested_context: options.requested_context,
-        memory_budget_bytes: None,
+        memory_budget_bytes,
         usable_bytes_override: options.usable_bytes_override,
         usable_bytes_explicit: options.usable_bytes_explicit,
         ngram_table_streamed_bytes: ngram_table_bytes(pack),
@@ -380,6 +552,31 @@ pub fn plan_pack(pack: &Path, options: &PackPlanOptions) -> MemoryPlan {
         ..PlanInputs::default()
     };
     plan(&plan_inputs)
+}
+
+/// Python's `_machine_fit_for_default_window`: the fit that shapes the
+/// default serving window. `None` (no clamp) when the fit plan is
+/// unavailable or reports no fit, mirroring Python's `machine_fit = 0`.
+#[must_use]
+pub fn machine_fit_for_default_window(fit_plan: &MemoryPlan) -> Option<u64> {
+    if !fit_plan.available {
+        return None;
+    }
+    (fit_plan.context_window_fit > 0).then_some(fit_plan.context_window_fit)
+}
+
+/// The `requested_context` input for the final plan. Python passes the
+/// served window only when the operator explicitly requested one or
+/// `--allow-swap` is on; otherwise the final plan resolves the default from
+/// the fit. `context_explicit` is the engine's record of whether
+/// `MTPLX_CONTEXT_LIMIT` set the window.
+#[must_use]
+pub fn final_requested_context(
+    context_window: u64,
+    context_explicit: bool,
+    allow_swap: bool,
+) -> Option<u64> {
+    (context_explicit || allow_swap).then_some(context_window)
 }
 
 /// Whether the current machine serves the block-sparse Qwen4 prefill lane, in
@@ -402,7 +599,7 @@ fn plan_available(inputs: &PlanInputs, total_ram: u64, weights: u64) -> MemoryPl
             .saturating_add(inputs.gdn_undo_snapshot_bytes),
     );
     let budget = inputs.memory_budget_bytes.filter(|bytes| *bytes > 0);
-    let planning_ram = budget.map_or(total_ram, |budget| total_ram.min(budget));
+    let planning_ram = planning_ram_bytes(Some(total_ram), budget).unwrap_or(total_ram);
     let effective_wired =
         if inputs.wired_limit_bytes.is_none() && budget.is_some() && planning_ram < total_ram {
             Some(0)
@@ -988,6 +1185,213 @@ mod tests {
     }
 
     #[test]
+    fn byte_limits_follow_the_servers_parser() {
+        let gib = 1_073_741_824_i128;
+        assert_eq!(parse_byte_limit("48G"), Ok(Some(48 * gib)));
+        assert_eq!(parse_byte_limit("48GB"), Ok(Some(48 * gib)));
+        assert_eq!(parse_byte_limit("48GiB"), Ok(Some(48 * gib)));
+        assert_eq!(parse_byte_limit(" 48 g "), Ok(Some(48 * gib)));
+        assert_eq!(parse_byte_limit("48_000_000_000"), Ok(Some(48_000_000_000)));
+        assert_eq!(parse_byte_limit("1.5gib"), Ok(Some(1_610_612_736)));
+        assert_eq!(parse_byte_limit("1.9"), Ok(Some(1)));
+        assert_eq!(parse_byte_limit("-0.4"), Ok(Some(0)));
+        assert_eq!(parse_byte_limit("512MB"), Ok(Some(512 * 1_048_576)));
+        assert_eq!(parse_byte_limit("2_048k"), Ok(Some(2 * 1_048_576)));
+        assert_eq!(parse_byte_limit("1e3"), Ok(Some(1000)));
+        assert_eq!(parse_byte_limit("10b"), Ok(Some(10)));
+        assert_eq!(parse_byte_limit(""), Ok(None));
+        assert_eq!(parse_byte_limit("   "), Ok(None));
+        for bad in ["x", "g", "48XB", "inf", "nan", "1e40"] {
+            assert!(parse_byte_limit(bad).is_err(), "{bad}");
+        }
+        // The planner's internal parser is deliberately narrower: it reads
+        // MTPLX_MEMORY_LIMIT_BYTES and accepts neither `b` nor a bare float.
+        assert_eq!(crate::memory::parse_size("10b"), None);
+        assert_eq!(crate::memory::parse_size("1e3"), None);
+        assert_eq!(parse_memory_budget("48G"), Some(48 * gib as u64));
+        assert_eq!(parse_memory_budget("0"), None);
+        assert_eq!(parse_memory_budget("-5G"), None);
+        assert_eq!(parse_memory_budget(""), None);
+        assert_eq!(parse_memory_budget("nonsense"), None);
+        assert_eq!(parse_memory_budget("200000000000000000000"), None);
+        assert_eq!(
+            effective_memory_budget_bytes(Some(48 * gib as u64)),
+            Some(48 * gib as u64)
+        );
+        assert_eq!(effective_memory_budget_bytes(Some(0)), None);
+    }
+
+    #[test]
+    fn allow_swap_matches_pythons_truthy_values() {
+        for raw in ["1", "true", " TRUE ", "yes", "On"] {
+            assert!(allow_swap_enabled(Some(raw)), "{raw}");
+        }
+        for raw in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("off"),
+            Some("no"),
+            Some("2"),
+        ] {
+            assert!(!allow_swap_enabled(raw), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn planning_ram_is_clamped_by_the_budget_and_usable_without_ram() {
+        let gib = GIB;
+        assert_eq!(
+            planning_ram_bytes(Some(137_438_953_472), Some(48 * gib)),
+            Some(48 * gib)
+        );
+        assert_eq!(
+            planning_ram_bytes(Some(137_438_953_472), None),
+            Some(137_438_953_472)
+        );
+        assert_eq!(planning_ram_bytes(Some(0), Some(48 * gib)), Some(48 * gib));
+        assert_eq!(planning_ram_bytes(None, Some(48 * gib)), Some(48 * gib));
+        assert_eq!(planning_ram_bytes(None, None), None);
+        assert_eq!(planning_ram_bytes(Some(100), Some(200)), Some(100));
+        assert_eq!(
+            effective_planning_ram_bytes(Some(137_438_953_472), Some(48 * gib)),
+            Some(48 * gib)
+        );
+        assert_eq!(
+            effective_planning_ram_bytes(None, Some(48 * gib)),
+            Some(48 * gib)
+        );
+    }
+
+    #[test]
+    fn a_memory_budget_clamps_the_plan_and_its_bank_budgets() {
+        let gib = GIB;
+        let live = PlanInputs {
+            total_ram_bytes: Some(137_438_953_472),
+            model_weights_bytes: Some(25_487_067_249),
+            kv_bytes_per_token: 20_480,
+            model_max_context: Some(1_048_576),
+            usable_bytes_override: Some(96_636_764_160),
+            ngram_table_streamed_bytes: 12_800_287_096,
+            aux_bytes_per_token: 6_976,
+            block_drafter_bytes: 488_131_072,
+            ..PlanInputs::default()
+        };
+        let expensive = plan(&PlanInputs {
+            memory_budget_bytes: Some(200 * gib),
+            ..live.clone()
+        });
+        assert_eq!(expensive.memory_budget_bytes, Some(200 * gib));
+        assert_eq!(expensive.usable_bytes, 96_636_764_160);
+        assert_eq!(expensive.context_window_fit, 1_048_576);
+        assert!(!expensive.context_machine_bound);
+
+        let plan = plan(&PlanInputs {
+            memory_budget_bytes: Some(48 * gib),
+            ..live
+        });
+        assert!(plan.available);
+        assert_eq!(plan.total_ram_bytes, 137_438_953_472);
+        assert_eq!(plan.memory_budget_bytes, Some(48 * gib));
+        assert_eq!(plan.usable_bytes, 38_654_705_664);
+        assert_eq!(plan.os_headroom_bytes, 12_884_901_888);
+        assert_eq!(plan.context_window_fit, 303_104);
+        assert_eq!(plan.context_window_resolved, 303_104);
+        assert!(plan.context_machine_bound);
+        assert!(!plan.context_overcommitted);
+        assert!(plan.model_fits);
+        assert_eq!(plan.bank_idle_max_bytes, 9_458_281_871);
+        assert_eq!(plan.bank_steady_bytes, 1_136_258_447);
+        assert_eq!(plan.headroom_bytes, 0);
+        assert!(
+            plan.notes
+                .iter()
+                .any(|note| note.contains("machine-bound") && note.contains("303104")),
+            "{:?}",
+            plan.notes
+        );
+    }
+
+    #[test]
+    fn fit_and_final_plans_follow_pythons_requested_context_semantics() {
+        let gib = GIB;
+        let live = PlanInputs {
+            total_ram_bytes: Some(137_438_953_472),
+            model_weights_bytes: Some(25_487_067_249),
+            kv_bytes_per_token: 20_480,
+            model_max_context: Some(1_048_576),
+            memory_budget_bytes: Some(48 * gib),
+            usable_bytes_override: Some(96_636_764_160),
+            aux_bytes_per_token: 6_976,
+            block_drafter_bytes: 488_131_072,
+            ..PlanInputs::default()
+        };
+        let fit = plan(&live);
+        assert!(fit.available);
+        assert_eq!(fit.context_window_fit, 303_104);
+        assert_eq!(fit.context_window_resolved, 303_104);
+        assert_eq!(machine_fit_for_default_window(&fit), Some(303_104));
+        assert_eq!(
+            machine_fit_for_default_window(&MemoryPlan::unavailable("total_ram_unknown")),
+            None
+        );
+
+        // No explicit setting, no swap: the final plan resolves the default
+        // from the fit (same plan as the fit plan).
+        assert_eq!(final_requested_context(303_104, false, false), None);
+        let default_final = plan(&live);
+        assert_eq!(default_final, fit);
+
+        // An explicit window inside the fit: resolved to the request.
+        assert_eq!(final_requested_context(262_144, true, false), Some(262_144));
+        let explicit = plan(&PlanInputs {
+            requested_context: Some(262_144),
+            ..live.clone()
+        });
+        assert_eq!(explicit.context_window_resolved, 262_144);
+        assert_eq!(explicit.context_window_fit, 303_104);
+        assert!(explicit.context_machine_bound);
+        assert!(!explicit.context_overcommitted);
+
+        // An explicit window over the fit: resolved to the request and
+        // flagged overcommitted, the verdict riding the final plan.
+        assert_eq!(
+            final_requested_context(1_048_576, true, false),
+            Some(1_048_576)
+        );
+        let over = plan(&PlanInputs {
+            requested_context: Some(1_048_576),
+            ..live.clone()
+        });
+        assert_eq!(over.context_window_resolved, 1_048_576);
+        assert_eq!(over.context_window_fit, 303_104);
+        assert!(over.context_overcommitted);
+        assert!(over.context_machine_bound);
+        assert!(
+            over.notes
+                .iter()
+                .any(|note| note.contains("exceeds the machine fit 303104")),
+            "{:?}",
+            over.notes
+        );
+
+        // --allow-swap lifts the fit from the default window: the final plan
+        // gets the model-maximum window as an explicit request and reports
+        // the overcommit honestly.
+        assert_eq!(
+            final_requested_context(1_048_576, false, true),
+            Some(1_048_576)
+        );
+        let swap = plan(&PlanInputs {
+            requested_context: Some(1_048_576),
+            ..live
+        });
+        assert_eq!(swap.context_window_resolved, 1_048_576);
+        assert!(swap.context_overcommitted);
+        assert!(swap.context_machine_bound);
+    }
+
+    #[test]
     fn qwen4_geometry_prices_qsa_and_mtp_heads() {
         let config = serde_json::json!({
             "text_config": {
@@ -1044,6 +1448,7 @@ mod tests {
             &pack,
             &PackPlanOptions {
                 total_ram_bytes: Some(137_438_953_472),
+                memory_budget_bytes: Some(0),
                 usable_bytes_override: Some(96_636_764_160),
                 requested_context: Some(262_144),
                 block_drafter_weight_bytes: Some(421_022_208),
@@ -1062,5 +1467,67 @@ mod tests {
         assert_eq!(plan.bank_idle_max_bytes, 51_539_607_552);
         assert_eq!(plan.headroom_bytes, 8_703_307_151);
         assert!(plan.notes.is_empty());
+    }
+
+    #[test]
+    fn the_installed_qwen4_pack_honours_a_memory_budget() {
+        let pack = std::env::var_os("MTPLX_MEMORY_PLAN_PACK")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_default()
+                    .join(".mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed")
+            });
+        if !pack.join("config.json").is_file() {
+            return;
+        }
+        let budget = 48 * GIB;
+        let base = PackPlanOptions {
+            total_ram_bytes: Some(137_438_953_472),
+            memory_budget_bytes: Some(budget),
+            usable_bytes_override: Some(96_636_764_160),
+            requested_context: None,
+            block_drafter_weight_bytes: Some(421_022_208),
+            sparse_prefill: true,
+            ..PackPlanOptions::default()
+        };
+        let fit = plan_pack(&pack, &base);
+        assert!(fit.available, "{:?}", fit.unavailable_reason);
+        assert_eq!(fit.memory_budget_bytes, Some(budget));
+        assert_eq!(fit.usable_bytes, 38_654_705_664);
+        assert_eq!(fit.os_headroom_bytes, 12_884_901_888);
+        assert_eq!(fit.context_window_fit, 303_104);
+        assert_eq!(fit.context_window_resolved, 303_104);
+        assert!(fit.context_machine_bound);
+        assert!(!fit.context_overcommitted);
+        assert_eq!(fit.bank_idle_max_bytes, 9_458_281_871);
+        assert_eq!(fit.bank_steady_bytes, 1_136_258_447);
+        assert_eq!(fit.headroom_bytes, 0);
+        assert!(!fit.notes.is_empty());
+
+        let explicit = plan_pack(
+            &pack,
+            &PackPlanOptions {
+                requested_context: final_requested_context(262_144, true, false),
+                ..base.clone()
+            },
+        );
+        assert_eq!(explicit.context_window_resolved, 262_144);
+        assert_eq!(explicit.bank_steady_bytes, 2_260_856_207);
+        assert!(explicit.context_machine_bound);
+        assert!(!explicit.context_overcommitted);
+
+        let swapped = plan_pack(
+            &pack,
+            &PackPlanOptions {
+                requested_context: final_requested_context(1_048_576, false, true),
+                ..base
+            },
+        );
+        assert_eq!(swapped.context_window_resolved, 1_048_576);
+        assert_eq!(swapped.bank_steady_bytes, 1_073_741_824);
+        assert!(swapped.context_overcommitted);
+        assert!(swapped.context_machine_bound);
     }
 }

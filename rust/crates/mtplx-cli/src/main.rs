@@ -809,6 +809,51 @@ mod tests {
         assert!(serve_line(&[]).is_ok());
     }
 
+    #[test]
+    fn a_serve_line_takes_a_memory_budget_and_allow_swap() {
+        let cli = Cli::try_parse_from([
+            "mtplx-rs",
+            "serve",
+            "--pack",
+            "p",
+            "--memory-budget",
+            "48G",
+            "--allow-swap",
+        ])
+        .expect("the serve line parses");
+        let Command::Serve { production, .. } = cli.command else {
+            panic!("not a serve line");
+        };
+        assert_eq!(production.memory_budget.as_deref(), Some("48G"));
+        assert!(production.allow_swap);
+        production.validate().expect("the memory budget validates");
+        assert_eq!(
+            production
+                .resolved_memory_budget()
+                .expect("the memory budget resolves"),
+            Some(48 * (1_u64 << 30))
+        );
+        let plain = Cli::try_parse_from(["mtplx-rs", "serve", "--pack", "p"]).expect("parses");
+        let Command::Serve { production, .. } = plain.command else {
+            panic!("not a serve line");
+        };
+        assert!(!production.allow_swap);
+        assert!(production.memory_budget.is_none());
+        let bad = Cli::try_parse_from([
+            "mtplx-rs",
+            "serve",
+            "--pack",
+            "p",
+            "--memory-budget",
+            "lots",
+        ])
+        .expect("clap reads the value");
+        let Command::Serve { production, .. } = bad.command else {
+            panic!("not a serve line");
+        };
+        assert!(production.validate().is_err());
+    }
+
     /// The live production launch line parses, selects MTP depth 2 with
     /// sampled speculation, serial scheduling and the production defaults.
     #[test]

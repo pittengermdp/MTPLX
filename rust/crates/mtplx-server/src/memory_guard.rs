@@ -188,7 +188,8 @@ fn round_tenth(value: f64) -> f64 {
 
 /// The allocator probe: MLX's active+cache pool, raised to the process's real
 /// footprint where that exceeds the host allowance, over the Metal limit.
-/// Python's `_allocator_pressure_level`.
+/// Python's `_allocator_pressure_level`; the host allowance's RAM is
+/// `_planning_ram_bytes`, host RAM clamped by the memory budget.
 fn allocator_pressure(engine: &EngineStatus, footprint: Option<u64>) -> (u8, f64) {
     let Some(caps) = engine.memory_caps.as_ref() else {
         return (1, 0.0);
@@ -203,8 +204,16 @@ fn allocator_pressure(engine: &EngineStatus, footprint: Option<u64>) -> (u8, f64
     }
     let cache = u64::try_from(engine.mlx_cache_bytes.unwrap_or(0)).unwrap_or(u64::MAX);
     let allocator = active.saturating_add(cache);
+    let memory_budget = engine.memory_budget_bytes.or_else(|| {
+        engine
+            .memory_plan
+            .as_ref()
+            .and_then(|plan| plan.memory_budget_bytes)
+    });
+    let planning_ram =
+        mtplx_engine::memory_plan::planning_ram_bytes(Some(caps.total_ram_bytes), memory_budget);
     let allowance = crate::memory_footprint::host_memory_allowance_bytes(
-        Some(caps.total_ram_bytes).filter(|bytes| *bytes > 0),
+        planning_ram,
         Some(limit),
         Some(caps.memory_limit_source.as_str()),
     );
@@ -890,6 +899,33 @@ mod tests {
             serde_json::from_value(json!({"state": "ready", "pack": "/packs/q"}))
                 .expect("a status without caps parses");
         assert_eq!(allocator_pressure(&no_caps, Some(100 << 30)), (1, 0.0));
+    }
+
+    #[test]
+    fn a_memory_budget_clamps_the_host_allowance_ram() {
+        let gib = 1_u64 << 30;
+        let status = engine_status(76 * (1_usize << 30), 0);
+        let (without_level, without_fraction) = allocator_pressure(&status, Some(83 * gib));
+        assert_eq!(without_level, 1);
+        assert!((without_fraction - 76.0 / 80.0).abs() < 1e-12);
+
+        let mut budgeted = status.clone();
+        budgeted.memory_budget_bytes = Some(48 * gib);
+        let (level, fraction) = allocator_pressure(&budgeted, Some(83 * gib));
+        assert_eq!(level, 2);
+        assert!((fraction - 79.0 / 80.0).abs() < 1e-12);
+        assert!(fraction > without_fraction);
+
+        // The final plan carries the same budget when the status field is
+        // absent (a report written before the field existed).
+        let mut planned = status;
+        planned.memory_plan = Some(mtplx_engine::memory_plan::MemoryPlan {
+            available: true,
+            total_ram_bytes: 160 * gib,
+            memory_budget_bytes: Some(48 * gib),
+            ..mtplx_engine::memory_plan::MemoryPlan::default()
+        });
+        assert_eq!(allocator_pressure(&planned, Some(83 * gib)).0, 2);
     }
 
     #[test]

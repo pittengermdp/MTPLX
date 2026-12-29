@@ -3,9 +3,10 @@
 //! A snapshot describes both server accounting and model-internal work:
 //! scheduler state, speculation depth and verify widths, accepted drafts by
 //! depth, per-request draft/verify timing, cache restoration and the session
-//! bank's RAM/SSD tiers. The exact Rust types travel as a compact binary frame,
-//! either from `GET /v1/mtplx/telemetry` or from the server's atomic local
-//! telemetry file. No JSON boundary is involved.
+//! bank's RAM/SSD tiers, MLX memory attribution and the memory-pressure
+//! guard's readings, recent actions and health. The exact Rust types travel as
+//! a compact binary frame, either from `GET /v1/mtplx/telemetry` or from the
+//! server's atomic local telemetry file. No JSON boundary is involved.
 //!
 //! The frame is:
 //!
@@ -17,6 +18,9 @@
 //!
 //! A schema change is a protocol change: [`SCHEMA_VERSION`] is bumped and both
 //! sides reject a frame they do not understand instead of misreading it.
+//! Schema 3 adds the cache and attribution fields of [`MemoryTelemetry`] and
+//! the typed [`MemoryPressureTelemetry`] guard block with its events and
+//! health.
 
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -32,7 +36,7 @@ use thiserror::Error;
 /// Bytes at the start of every native telemetry frame.
 pub const MAGIC: [u8; 8] = *b"MTPLXTLM";
 /// The schema version this crate writes and the only one it reads.
-pub const SCHEMA_VERSION: u16 = 2;
+pub const SCHEMA_VERSION: u16 = 3;
 /// Media type of a native telemetry response.
 pub const CONTENT_TYPE: &str = "application/vnd.mtplx.telemetry";
 /// Header naming the schema version of a native telemetry response.
@@ -148,6 +152,8 @@ pub struct TelemetrySnapshot {
     pub memory: MemoryTelemetry,
     /// The machine-aware memory plan, when the server can compute it.
     pub memory_plan: Option<MemoryPlanTelemetry>,
+    /// The memory-pressure guard's readings, recent actions and health.
+    pub memory_pressure: MemoryPressureTelemetry,
     /// The session bank's RAM and SSD tiers, when one is enabled.
     pub session_bank: Option<SessionBankTelemetry>,
     /// The latest fan poll and boost state, when fan polling is enabled.
@@ -170,6 +176,7 @@ impl Default for TelemetrySnapshot {
             requests: RequestTelemetry::default(),
             memory: MemoryTelemetry::default(),
             memory_plan: None,
+            memory_pressure: MemoryPressureTelemetry::default(),
             session_bank: None,
             thermal: None,
             settings: Vec::new(),
@@ -766,12 +773,155 @@ pub struct LifetimeTelemetry {
 pub struct MemoryTelemetry {
     /// Bytes currently held by MLX arrays.
     pub active_bytes: Option<u64>,
+    /// Bytes held by MLX's recycled-buffer pool.
+    pub cache_bytes: Option<u64>,
     /// Peak bytes held by MLX since start.
     pub peak_bytes: Option<u64>,
     /// Bytes held by the vision tower, when it is loaded.
     pub vision_resident_bytes: Option<u64>,
+    /// Root model weights counted by the memory plan.
+    pub model_weights_bytes: Option<u64>,
+    /// Bytes held by the session bank in RAM.
+    pub session_bank_bytes: Option<u64>,
+    /// Active bytes not attributed to weights or the session bank.
+    pub generation_working_bytes: Option<u64>,
+    /// Process physical footprint, when the probe succeeded.
+    pub phys_footprint_bytes: Option<u64>,
+    /// Process footprint outside MLX's active and cache bytes.
+    pub host_overhang_bytes: Option<u64>,
     /// Startup caps and limits.
     pub caps: Option<MemoryCapsTelemetry>,
+}
+
+/// The memory-pressure guard's readings, recent actions and health.
+///
+/// Mirrors the JSON snapshot's `memory_pressure_level`,
+/// `memory_pressure_source`, `allocator_fraction`,
+/// `system_available_bytes`, `memory_guard_events` and `memory_guard` fields.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MemoryPressureTelemetry {
+    /// macOS/allocator/system pressure: 0 unknown, 1 normal, 2 warning, 4 critical.
+    pub level: u8,
+    /// `macos`, `allocator`, `system_available` or `unknown`.
+    pub source: String,
+    /// MLX's active+cache (plus charged host overhang) over the Metal limit.
+    pub allocator_fraction: f64,
+    /// The kernel's supply figure from the last check.
+    pub system_available_bytes: Option<u64>,
+    /// Whether a guard step is currently degraded.
+    pub guard_degraded: bool,
+    /// Degraded guard steps, oldest first.
+    pub degraded: Vec<GuardDegradedStepTelemetry>,
+    /// Lifetime guard error count.
+    pub guard_errors: u64,
+    /// The most recent guard error, retained after the step recovers.
+    pub guard_last_error: Option<GuardDegradedStepTelemetry>,
+    /// The last eight guard actions, oldest first.
+    pub events: Vec<GuardEventTelemetry>,
+}
+
+impl Default for MemoryPressureTelemetry {
+    fn default() -> Self {
+        Self {
+            level: 0,
+            source: "macos".to_owned(),
+            allocator_fraction: 0.0,
+            system_available_bytes: None,
+            guard_degraded: false,
+            degraded: Vec::new(),
+            guard_errors: 0,
+            guard_last_error: None,
+            events: Vec::new(),
+        }
+    }
+}
+
+/// One degraded guard step: Python's `_memory_guard_health` error record.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GuardDegradedStepTelemetry {
+    /// Guard step that failed, Python's `where` (for example `pressure_trim`).
+    pub location: String,
+    /// Error text Python recorded for the failure.
+    pub error: String,
+    /// When the failure happened, as Unix seconds.
+    pub ts: f64,
+}
+
+/// One guard action from Python's `memory_guard_events` ring.
+///
+/// A `pressure_trim` receipt fills the typed fields. A future action, or a
+/// value whose type this schema does not model, still travels in
+/// [`Self::detail`] as a JSON-shaped [`SettingValue`] object, so no field of
+/// an event is lost on the wire.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GuardEventTelemetry {
+    /// When the action was recorded, as Unix seconds.
+    pub ts: f64,
+    /// Action name, for example `pressure_trim`.
+    pub action: String,
+    /// Pressure level the action saw.
+    pub level: Option<u8>,
+    /// Where the pressure level came from (`macos`, `allocator`, ...).
+    pub level_source: Option<String>,
+    /// Allocator fraction the action saw.
+    pub allocator_fraction: Option<f64>,
+    /// Kernel supply the action saw.
+    pub system_available_bytes: Option<u64>,
+    /// Whether the machine read as thrashing.
+    pub system_thrashing: Option<bool>,
+    /// Whether the compressor read as full.
+    pub system_compressor_full: Option<bool>,
+    /// The whole-machine reading the action saw, when one was available.
+    pub system_memory: Option<SystemMemoryTelemetry>,
+    /// Process physical footprint the action saw.
+    pub phys_footprint_bytes: Option<u64>,
+    /// Session-bank entries the action evicted.
+    pub bank_entries_evicted: Option<usize>,
+    /// Session-bank bytes after the action.
+    pub bank_bytes_after: Option<u64>,
+    /// Seconds a busy warning was deferred.
+    pub deferred_s: Option<f64>,
+    /// Why the trim failed, when it did.
+    pub trim_error: Option<String>,
+    /// Whether the action left the guard degraded.
+    pub guard_degraded: Option<bool>,
+    /// Event fields this schema does not model, keyed by their Python names.
+    pub detail: Option<SettingValue>,
+}
+
+/// One whole-machine memory reading carried by a guard event.
+///
+/// Mirrors `mtplx_thermal::system_memory::SystemMemory::to_json`: the supply
+/// fields are always present, and a breakdown field is `None` when the kernel
+/// did not report it or, for the reclaimable credit, when none was credited.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SystemMemoryTelemetry {
+    /// Kernel supply in bytes: `min(total, free + file-backed)`.
+    pub available_bytes: u64,
+    /// Physical RAM in bytes.
+    pub total_bytes: u64,
+    /// `kern.memorystatus_level` in `0..=100`, or `-1` when unreadable.
+    pub memorystatus_level: i32,
+    /// Free plus purgeable bytes.
+    pub free_bytes: Option<u64>,
+    /// Clean file-backed bytes excluding speculative pages.
+    pub file_backed_bytes: Option<u64>,
+    /// Wired bytes.
+    pub wired_bytes: Option<u64>,
+    /// Compressor bytes.
+    pub compressor_bytes: Option<u64>,
+    /// Swap in use.
+    pub swap_used_bytes: Option<u64>,
+    /// Inactive pages in bytes.
+    pub inactive_bytes: Option<u64>,
+    /// Purgeable pages in bytes.
+    pub purgeable_bytes: Option<u64>,
+    /// Speculative pages in bytes.
+    pub speculative_bytes: Option<u64>,
+    /// Internal (anonymous) pages in bytes.
+    pub internal_bytes: Option<u64>,
+    /// Inactive bytes credited as reclaimable supply, when any.
+    pub reclaimable_inactive_credit_bytes: Option<u64>,
 }
 
 /// Python's `MemoryPlan.to_dict`, carried natively for dashboards.
@@ -1047,6 +1197,10 @@ pub struct FanTelemetry {
 }
 
 /// One settings value, preserving the setting's type through the binary wire.
+///
+/// This is also the JSON-shaped carrier for guard-event fields that
+/// [`GuardEventTelemetry`] does not model, so consumers need only one
+/// recursive value decoder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SettingValue {
     /// An unset value.
@@ -1247,6 +1401,74 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    fn sample_pressure() -> MemoryPressureTelemetry {
+        MemoryPressureTelemetry {
+            level: 2,
+            source: "allocator".into(),
+            allocator_fraction: 0.977,
+            system_available_bytes: Some(3_000_000_000),
+            guard_degraded: true,
+            degraded: vec![GuardDegradedStepTelemetry {
+                location: "pressure_trim".into(),
+                error: "the bank refused".into(),
+                ts: 1_900_000_000.5,
+            }],
+            guard_errors: 2,
+            guard_last_error: Some(GuardDegradedStepTelemetry {
+                location: "pressure_trim".into(),
+                error: "the bank refused".into(),
+                ts: 1_900_000_000.5,
+            }),
+            events: vec![
+                GuardEventTelemetry {
+                    ts: 1_900_000_000.25,
+                    action: "pressure_trim".into(),
+                    level: Some(2),
+                    level_source: Some("allocator".into()),
+                    allocator_fraction: Some(0.977),
+                    system_available_bytes: Some(3_000_000_000),
+                    system_thrashing: Some(false),
+                    system_compressor_full: Some(false),
+                    system_memory: Some(SystemMemoryTelemetry {
+                        available_bytes: 3_000_000_000,
+                        total_bytes: 137_438_953_472,
+                        memorystatus_level: 1,
+                        free_bytes: Some(1_000_000_000),
+                        file_backed_bytes: Some(2_000_000_000),
+                        wired_bytes: Some(10_000_000_000),
+                        compressor_bytes: Some(500_000_000),
+                        swap_used_bytes: Some(0),
+                        inactive_bytes: Some(4_000_000_000),
+                        purgeable_bytes: Some(1_500_000_000),
+                        speculative_bytes: Some(200_000_000),
+                        internal_bytes: Some(60_000_000_000),
+                        reclaimable_inactive_credit_bytes: Some(2_000_000_000),
+                    }),
+                    phys_footprint_bytes: Some(80_000_000_000),
+                    bank_entries_evicted: Some(2),
+                    bank_bytes_after: Some(1_000_000_000),
+                    deferred_s: Some(12.5),
+                    trim_error: Some("the bank refused".into()),
+                    guard_degraded: Some(true),
+                    detail: Some(SettingValue::Object(vec![(
+                        "future_field".into(),
+                        SettingValue::Bool(true),
+                    )])),
+                },
+                GuardEventTelemetry {
+                    ts: 1_900_000_001.0,
+                    action: "pressure_abort_armed".into(),
+                    level: Some(4),
+                    detail: Some(SettingValue::Object(vec![(
+                        "streak".into(),
+                        SettingValue::Integer(3),
+                    )])),
+                    ..GuardEventTelemetry::default()
+                },
+            ],
+        }
+    }
+
     fn sample() -> TelemetrySnapshot {
         let mut snapshot = TelemetrySnapshot::default();
         snapshot.captured_at_s = 1_900_000_000.25;
@@ -1265,6 +1487,16 @@ mod tests {
             notes: vec!["a note".to_owned()],
             ..MemoryPlanTelemetry::default()
         });
+        snapshot.memory.active_bytes = Some(30 << 30);
+        snapshot.memory.cache_bytes = Some(2 << 30);
+        snapshot.memory.peak_bytes = Some(36 << 30);
+        snapshot.memory.vision_resident_bytes = Some(1 << 30);
+        snapshot.memory.model_weights_bytes = Some(20 << 30);
+        snapshot.memory.session_bank_bytes = Some(3 << 30);
+        snapshot.memory.generation_working_bytes = Some(7 << 30);
+        snapshot.memory.phys_footprint_bytes = Some(40 << 30);
+        snapshot.memory.host_overhang_bytes = Some(8 << 30);
+        snapshot.memory_pressure = sample_pressure();
         snapshot.requests.recent.push(RequestSummaryTelemetry {
             request_id: "req-1".into(),
             prompt_tokens: 4096,
@@ -1312,6 +1544,60 @@ mod tests {
             .expect("speculation");
         assert_eq!(spec.acceptance_rate(), Some(0.75));
         assert_eq!(spec.tokens_per_verify(), Some(2.5));
+        assert_eq!(decoded.memory.cache_bytes, Some(2 << 30));
+        assert_eq!(decoded.memory.model_weights_bytes, Some(20 << 30));
+        assert_eq!(decoded.memory.session_bank_bytes, Some(3 << 30));
+        assert_eq!(decoded.memory.generation_working_bytes, Some(7 << 30));
+        assert_eq!(decoded.memory.phys_footprint_bytes, Some(40 << 30));
+        assert_eq!(decoded.memory.host_overhang_bytes, Some(8 << 30));
+        let pressure = &decoded.memory_pressure;
+        assert_eq!(pressure.level, 2);
+        assert_eq!(pressure.source, "allocator");
+        assert!((pressure.allocator_fraction - 0.977).abs() < f64::EPSILON);
+        assert_eq!(pressure.system_available_bytes, Some(3_000_000_000));
+        assert!(pressure.guard_degraded);
+        assert_eq!(pressure.guard_errors, 2);
+        assert_eq!(pressure.degraded.len(), 1);
+        assert_eq!(
+            pressure
+                .guard_last_error
+                .as_ref()
+                .map(|step| step.location.as_str()),
+            Some("pressure_trim")
+        );
+        let trim = &pressure.events[0];
+        assert_eq!(trim.action, "pressure_trim");
+        assert_eq!(trim.level, Some(2));
+        assert_eq!(trim.level_source.as_deref(), Some("allocator"));
+        assert_eq!(trim.system_thrashing, Some(false));
+        assert_eq!(trim.bank_entries_evicted, Some(2));
+        assert_eq!(trim.bank_bytes_after, Some(1_000_000_000));
+        assert_eq!(trim.deferred_s, Some(12.5));
+        assert_eq!(trim.trim_error.as_deref(), Some("the bank refused"));
+        assert_eq!(trim.guard_degraded, Some(true));
+        let memory = trim.system_memory.as_ref().expect("system memory reading");
+        assert_eq!(memory.available_bytes, 3_000_000_000);
+        assert_eq!(memory.total_bytes, 137_438_953_472);
+        assert_eq!(memory.memorystatus_level, 1);
+        assert_eq!(
+            memory.reclaimable_inactive_credit_bytes,
+            Some(2_000_000_000)
+        );
+        assert_eq!(
+            trim.detail,
+            Some(SettingValue::Object(vec![(
+                "future_field".into(),
+                SettingValue::Bool(true)
+            )]))
+        );
+        assert_eq!(pressure.events[1].action, "pressure_abort_armed");
+        assert_eq!(
+            pressure.events[1].detail,
+            Some(SettingValue::Object(vec![(
+                "streak".into(),
+                SettingValue::Integer(3)
+            )]))
+        );
     }
 
     #[test]
@@ -1332,6 +1618,30 @@ mod tests {
                 found,
                 expected
             } if found == newer && expected == SCHEMA_VERSION
+        ));
+    }
+
+    #[test]
+    fn a_schema_two_frame_is_rejected_as_a_previous_version() {
+        let mut frame = encode(&sample()).expect("encodes");
+        frame[MAGIC.len()..MAGIC.len() + 2].copy_from_slice(&2_u16.to_le_bytes());
+        let error = decode(&frame).expect_err("schema 2 is not readable");
+        assert!(matches!(
+            error,
+            Error::Version {
+                found: 2,
+                expected
+            } if expected == SCHEMA_VERSION
+        ));
+        let mut snapshot = sample();
+        snapshot.schema_version = 2;
+        let error = encode(&snapshot).expect_err("schema 2 cannot be written");
+        assert!(matches!(
+            error,
+            Error::SnapshotVersion {
+                found: 2,
+                expected
+            } if expected == SCHEMA_VERSION
         ));
     }
 
@@ -1401,8 +1711,28 @@ mod tests {
 
     #[test]
     fn defaults_carry_the_current_schema() {
+        assert_eq!(SCHEMA_VERSION, 3);
         assert_eq!(TelemetrySnapshot::default().schema_version, SCHEMA_VERSION);
         assert_eq!(EnginePhase::default(), EnginePhase::Loading);
         assert_eq!(EnginePhase::Busy.to_string(), "busy");
+    }
+
+    #[test]
+    fn empty_pressure_and_attribution_fields_round_trip_as_defaults() {
+        let snapshot = TelemetrySnapshot::default();
+        let decoded = decode(&encode(&snapshot).expect("encodes")).expect("decodes");
+        assert_eq!(decoded, snapshot);
+        assert_eq!(decoded.memory.active_bytes, None);
+        assert_eq!(decoded.memory.cache_bytes, None);
+        assert_eq!(decoded.memory.model_weights_bytes, None);
+        assert_eq!(decoded.memory_pressure.level, 0);
+        assert_eq!(decoded.memory_pressure.source, "macos");
+        assert!(decoded.memory_pressure.allocator_fraction.abs() < f64::EPSILON);
+        assert_eq!(decoded.memory_pressure.system_available_bytes, None);
+        assert!(!decoded.memory_pressure.guard_degraded);
+        assert!(decoded.memory_pressure.degraded.is_empty());
+        assert_eq!(decoded.memory_pressure.guard_errors, 0);
+        assert_eq!(decoded.memory_pressure.guard_last_error, None);
+        assert!(decoded.memory_pressure.events.is_empty());
     }
 }

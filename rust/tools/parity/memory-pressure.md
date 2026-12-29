@@ -51,6 +51,16 @@ allocation/resource-count sheds, prefill admission, the per-chunk guard,
 memory-priced refusal, `MTPLX_MEMORY_BUDGET`, the plan-shaped default context
 window, and native telemetry/dashboard support for the pressure fields.
 
+**Post-audit status (batch 10).** The plan-shaped default context window,
+`MTPLX_MEMORY_BUDGET`/`--memory-budget`, the `--allow-swap` window and plan
+semantics, native telemetry schema 3 (pressure, guard events/health, memory
+attribution) and the fixture-driven system-memory vector tests have landed
+too. Dashboard schema-3 consumption is still pending. What remains of this
+ledger is the dynamic bank ceiling, sustained-critical abort, the
+allocation/resource-count sheds, prefill admission and its reclamation
+ladder, the per-chunk guard and memory-priced refusal, the `allow_swap`
+admission bypass, and the retrieval/prefill-safety policies.
+
 ## 0. Vector file and schema
 
 [`memory-guard-vectors.json`](memory-guard-vectors.json) is generated from the

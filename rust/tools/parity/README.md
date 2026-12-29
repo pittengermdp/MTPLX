@@ -3862,3 +3862,58 @@ bank tests, 115 engine tests (plus its integration suites), 161 server
 library tests and 7 contract tests, 165 CLI unit tests and all other CLI
 suites, with the workspace formatter and the existing clippy/filter checks
 run on the touched crates.
+
+### Production parity, batch 10: plan-shaped context, budget, allow-swap and schema 3 (2026-12-28)
+
+The engine now picks the default serving window the way Python's server
+does. After the model and block drafter load it solves the fit plan with no
+requested context, lets `context_window_fit` choose the default
+(`explicit > machine fit > model max`, floor 4096), then solves the final
+plan against the resolved window before the warm-up and Ready. The engine's
+context limit, `EngineStatus`, its stored plan, and the server's recomputed
+health/snapshot plan agree. As in Python, only an explicit
+`MTPLX_CONTEXT_LIMIT`/`--context-window` (or `allow_swap`) puts the window in
+the final plan's requested context, so overcommit and machine-bound verdicts
+belong to the final solve. The old 32,768 default survives only as the
+fallback when neither the pack nor the fit provides a window.
+
+`--memory-budget` and `MTPLX_MEMORY_BUDGET` clamp the planning RAM to
+`min(host RAM, budget)` with Python's server byte parser (`48G`, `48GiB`,
+underscores, fractions). The budget flows through the startup plan, the
+server's recomputed plan, bank budgets, context fit and the guard's
+host-memory allowance. `--allow-swap` and `MTPLX_ALLOW_SWAP` (1/true/yes/on)
+lift the fit clamp for the default window and set the plan's requested
+context rule; health, the snapshot and engine status report the actual
+state. They do not yet bypass admission/refusal because that path is not
+ported, and the CLI help says only what is implemented.
+
+Native telemetry is now schema 3. `MemoryTelemetry` carries MLX cache bytes
+and the Python attribution fields (plan weights, RAM session bank,
+generation working set, physical process footprint, host overhang).
+`MemoryPressureTelemetry` carries the guard's level/source, allocator
+fraction, kernel supply, degraded-step health, error count, last error and
+the last eight typed guard events; `GuardEventTelemetry` models the
+`pressure_trim` receipt and preserves unknown future fields in a JSON-shaped
+detail, and `SystemMemoryTelemetry` carries the whole kernel reading. The
+server's binary route and local telemetry file emit schema 3; the dashboard
+must update its lockfile and consumer before reading those frames.
+
+The Python probe vectors are now exercised directly in the Rust suite: 19
+fixture tests replay 312 of 314 representable `system_memory` vectors
+(floors, crash/reading/admission floors, pressure levels, thrashing,
+compressor full/runaway/thresholds, episode/window state, inactive credit,
+effective supply, shortfalls, byte parsing, guard/rehearsal and the JSON
+shape). The two unrepresentable cases are signed negative inputs to the
+unsigned Rust floor API and are explicitly skipped. The existing guard
+fixture test replays all 19 Python decision sequences (124 calls).
+
+Regression evidence for this batch: 9 telemetry tests, 163 thermal library
+tests plus its integration suites, 75 bank tests, 122 engine tests (12
+model-load tests ignored) plus its suites, 169 server library tests and 7
+contract tests, 168 CLI unit tests plus all its integration suites, and a
+clean `cargo check --workspace`. Still open: the dynamic bank ceiling, the
+sustained-critical abort (tracker and request checks), allocation and
+resource-count sheds, prefill admission and its reclamation ladder, the
+per-chunk prefill guard, memory-priced 507 refusal, the `allow_swap`
+admission bypass, retrieval/prefill-safety policies and dashboard schema-3
+consumption.

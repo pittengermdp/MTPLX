@@ -90,6 +90,8 @@ pub struct AppState {
     gate: RwLock<Arc<gate::Gate>>,
     /// Whether the engine keeps a session bank.
     banked: bool,
+    /// Whether `--allow-swap` / `MTPLX_ALLOW_SWAP` was on at startup.
+    allow_swap: bool,
     sessions: Mutex<banking::Sessions>,
     /// The environment the client-controls gate reads.
     controls_env: client_controls::ControlsEnv,
@@ -186,6 +188,20 @@ impl AppState {
         backend: Arc<dyn Backend>,
         banked: bool,
     ) -> Result<Arc<Self>, Error> {
+        let allow_swap = mtplx_engine::memory_plan::allow_swap_from_env();
+        Self::build_with(pack, model_id, backend, banked, allow_swap)
+    }
+
+    /// [`AppState::build`] with the startup `--allow-swap` state already
+    /// resolved, so tests can set it without mutating the process
+    /// environment.
+    fn build_with(
+        pack: &Path,
+        model_id: Option<String>,
+        backend: Arc<dyn Backend>,
+        banked: bool,
+        allow_swap: bool,
+    ) -> Result<Arc<Self>, Error> {
         let tokenizer = Arc::clone(backend.tokenizer());
         let stop_ids = mtplx_engine::default_stop_ids(pack, &tokenizer)?;
         let encoder = ChatEncoder::new(pack, tokenizer)?;
@@ -207,6 +223,7 @@ impl AppState {
             admin: RwLock::new(Arc::new(NoSessionBank)),
             gate: RwLock::new(Arc::new(gate::Gate::new(SecurityConfig::default()))),
             banked,
+            allow_swap,
             sessions: Mutex::new(banking::Sessions::default()),
             controls_env: client_controls::ControlsEnv::from_env(),
             pack_facts: settings_view::PackFacts::read(pack),
@@ -223,6 +240,26 @@ impl AppState {
             ),
             pressure: memory_guard::PressureState::new(),
         }))
+    }
+
+    /// Whether `--allow-swap` / `MTPLX_ALLOW_SWAP` was on when the server
+    /// started. The flag is read once at startup and does not change while
+    /// the process serves.
+    #[must_use]
+    pub fn allow_swap(&self) -> bool {
+        self.allow_swap
+    }
+
+    /// [`AppState::with_backend`] with an explicit startup `allow_swap`
+    /// state, for tests that cannot depend on the process environment.
+    #[cfg(test)]
+    pub(crate) fn with_backend_allow_swap(
+        pack: &Path,
+        model_id: Option<String>,
+        backend: Arc<dyn Backend>,
+        allow_swap: bool,
+    ) -> Result<Arc<Self>, Error> {
+        Self::build_with(pack, model_id, backend, false, allow_swap)
     }
 
     /// Set the tool prompt mode the settings report, from

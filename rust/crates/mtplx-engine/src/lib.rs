@@ -227,44 +227,98 @@ pub struct Engine {
     stop_ids: BTreeSet<i64>,
     pack: PathBuf,
     context_limit: usize,
+    model_max_context: usize,
+    context_explicit: bool,
     prefill_width: PrefillWidth,
     unread: Vec<String>,
     /// The image path: the vision contract, the lazy tower and its row cache.
     vision: std::cell::RefCell<vision::Vision>,
 }
 
-/// The context limit when `MTPLX_CONTEXT_LIMIT` does not set one: room for the
-/// long-prompt parity cases (22K) while the port has no memory-priced
-/// admission to keep a longer context from crowding the machine.
+/// The serving context floor, Python's `CONTEXT_FLOOR_TOKENS`.
+const CONTEXT_FLOOR_TOKENS: usize = 4_096;
+
+/// The context limit when neither `MTPLX_CONTEXT_LIMIT` nor the pack's
+/// `max_position_embeddings` is known and no memory plan can select a
+/// window: room for the long-prompt parity cases. Python's server falls back
+/// to its 262,144-token config default there; this port keeps its own
+/// default when the pack can say nothing, and otherwise uses the model max
+/// (then the startup memory plan's fit).
 pub const DEFAULT_CONTEXT_LIMIT: usize = 32_768;
 
-/// The context limit `MTPLX_CONTEXT_LIMIT` asks for, else
-/// [`DEFAULT_CONTEXT_LIMIT`], never past the pack's `model_max` (when known)
-/// nor past the positions the caches count in (`i32`).
+/// Whether a `MTPLX_CONTEXT_LIMIT` value names an explicit serving window.
+#[must_use]
+pub fn context_limit_requested(setting: Option<&str>) -> bool {
+    setting.is_some_and(|value| !value.trim().is_empty())
+}
+
+/// The serving window Python's `_select_backend_context_window` selects: an
+/// explicit request wins over the machine fit, which shapes only the
+/// default, and the default is the pack's own maximum. The result is never
+/// below 4096 tokens (Python's `CONTEXT_FLOOR_TOKENS`), never above the
+/// model maximum when known (`model_max > 0`), and never past the `i32`
+/// positions the caches count in.
+///
+/// `machine_fit` is the fit plan's `context_window_fit`; `None` or a zero
+/// fit leaves the default unclamped, as Python's `machine_fit=0` does. A
+/// zero `model_max` means the pack's maximum is unknown: the requested or
+/// fitted window is then used unclamped, where Python's server falls back
+/// to its 262,144-token config default; [`DEFAULT_CONTEXT_LIMIT`] covers
+/// only the case where the fit is unknown too. A pack that declares fewer
+/// than 4096 tokens still serves the 4096 floor, as Python does.
+#[must_use]
+pub fn select_context_limit(
+    model_max: usize,
+    requested: Option<usize>,
+    machine_fit: Option<u64>,
+) -> usize {
+    let requested = requested.filter(|tokens| *tokens > 0);
+    let fit = machine_fit
+        .filter(|tokens| *tokens > 0)
+        .map(|tokens| usize::try_from(tokens).unwrap_or(usize::MAX));
+    let model_cap = (model_max > 0).then_some(model_max);
+    let mut default_value = match model_cap {
+        Some(max) => max,
+        None => fit.unwrap_or(DEFAULT_CONTEXT_LIMIT),
+    };
+    if requested.is_none()
+        && let Some(fit) = fit
+    {
+        default_value = default_value.min(fit);
+    }
+    let candidate = requested.unwrap_or(default_value);
+    let capped = model_cap.map_or(candidate, |max| candidate.min(max));
+    let positions = usize::try_from(i32::MAX).unwrap_or(usize::MAX);
+    capped.max(CONTEXT_FLOOR_TOKENS).min(positions)
+}
+
+/// The context limit `MTPLX_CONTEXT_LIMIT` asks for, else the pack's
+/// `model_max`, else [`DEFAULT_CONTEXT_LIMIT`] (see
+/// [`select_context_limit`]).
+///
+/// This is the limit the engine loads with; the engine handle replaces a
+/// non-explicit limit with the startup memory plan's selected window once
+/// the model and drafter are loaded.
 ///
 /// # Errors
 ///
 /// Fails for a value that is not a positive whole number.
 pub fn context_limit_from(setting: Option<&str>, model_max: usize) -> Result<usize> {
     let asked = match setting.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(value) => value
-            .parse::<usize>()
-            .ok()
-            .filter(|&tokens| tokens > 0)
-            .ok_or_else(|| {
-                Error::Request(format!(
-                    "MTPLX_CONTEXT_LIMIT={value:?} is not a positive token count"
-                ))
-            })?,
-        None => DEFAULT_CONTEXT_LIMIT,
+        Some(value) => Some(
+            value
+                .parse::<usize>()
+                .ok()
+                .filter(|&tokens| tokens > 0)
+                .ok_or_else(|| {
+                    Error::Request(format!(
+                        "MTPLX_CONTEXT_LIMIT={value:?} is not a positive token count"
+                    ))
+                })?,
+        ),
+        None => None,
     };
-    let positions = usize::try_from(i32::MAX).unwrap_or(usize::MAX);
-    let capped = if model_max > 0 {
-        asked.min(model_max)
-    } else {
-        asked
-    };
-    Ok(capped.min(positions))
+    Ok(select_context_limit(model_max, asked, None))
 }
 
 impl Engine {
@@ -312,10 +366,9 @@ impl Engine {
         }
         let stop_ids = default_stop_ids(pack, &tokenizer)?;
         let model_max = usize::try_from(model.config().text.max_position_embeddings).unwrap_or(0);
-        let context_limit = context_limit_from(
-            std::env::var("MTPLX_CONTEXT_LIMIT").ok().as_deref(),
-            model_max,
-        )?;
+        let setting = std::env::var("MTPLX_CONTEXT_LIMIT").ok();
+        let context_explicit = context_limit_requested(setting.as_deref());
+        let context_limit = context_limit_from(setting.as_deref(), model_max)?;
         let prefill_width = prefill_width_from_env();
         Ok(Self {
             model,
@@ -323,6 +376,8 @@ impl Engine {
             stop_ids,
             pack: pack.to_path_buf(),
             context_limit,
+            model_max_context: model_max,
+            context_explicit,
             prefill_width,
             unread: report.unused,
             vision: std::cell::RefCell::default(),
@@ -431,11 +486,34 @@ impl Engine {
         self.generate(prompt, &options, sampler, on_token, observe)
     }
 
-    /// The most tokens a context may hold: `MTPLX_CONTEXT_LIMIT`, else
-    /// [`DEFAULT_CONTEXT_LIMIT`], at most the pack's own maximum.
+    /// The most tokens a context may hold: `MTPLX_CONTEXT_LIMIT` when set,
+    /// else the startup memory plan's window, at most the pack's own
+    /// maximum.
     #[must_use]
     pub fn context_limit(&self) -> usize {
         self.context_limit
+    }
+
+    /// The pack's declared context maximum (`max_position_embeddings`), 0
+    /// when unknown.
+    #[must_use]
+    pub fn model_max_context(&self) -> usize {
+        self.model_max_context
+    }
+
+    /// Whether `MTPLX_CONTEXT_LIMIT` asked for an explicit serving window.
+    #[must_use]
+    pub fn context_explicit(&self) -> bool {
+        self.context_explicit
+    }
+
+    /// Replace the serving context limit selected from the memory plan.
+    ///
+    /// The limit is a serving bound checked when a lane starts and when a
+    /// round plans its rows; caches grow with the tokens actually used, so
+    /// setting it after the model and drafter load is safe.
+    pub fn set_context_limit(&mut self, limit: usize) {
+        self.context_limit = limit;
     }
 
     /// The width the engine's prefill runs at: the environment's knobs,
@@ -686,7 +764,10 @@ pub fn default_stop_ids(pack: &Path, tokenizer: &Tokenizer) -> Result<BTreeSet<i
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_CONTEXT_LIMIT, context_limit_from, first_logprobs};
+    use super::{
+        DEFAULT_CONTEXT_LIMIT, context_limit_from, context_limit_requested, first_logprobs,
+        select_context_limit,
+    };
     use mtplx_mlx::mlx_rs::Array;
 
     /// A synthetic row: the logprobs sum to one as probabilities, come best
@@ -713,25 +794,73 @@ mod tests {
         Ok(())
     }
 
-    /// No setting gives the default, a setting replaces it, and the pack's
-    /// maximum caps both; a pack that gives none caps nothing.
+    /// No setting gives the pack's maximum (the startup memory plan then
+    /// selects the fit), a setting replaces it, and the pack's maximum caps
+    /// both; a pack that gives none leaves the setting unclamped.
     #[test]
     fn the_context_limit_follows_the_setting_under_the_packs_maximum() -> super::Result<()> {
-        assert_eq!(context_limit_from(None, 1_048_576)?, DEFAULT_CONTEXT_LIMIT);
-        assert_eq!(
-            context_limit_from(Some(" "), 1_048_576)?,
-            DEFAULT_CONTEXT_LIMIT
-        );
+        assert_eq!(context_limit_from(None, 1_048_576)?, 1_048_576);
+        assert_eq!(context_limit_from(Some(" "), 1_048_576)?, 1_048_576);
         assert_eq!(context_limit_from(Some("131072"), 1_048_576)?, 131_072);
         assert_eq!(context_limit_from(Some("2000000"), 1_048_576)?, 1_048_576);
         assert_eq!(context_limit_from(None, 4096)?, 4096);
+        assert_eq!(context_limit_from(None, 0)?, DEFAULT_CONTEXT_LIMIT);
         assert_eq!(context_limit_from(Some("65536"), 0)?, 65_536);
+        assert!(context_limit_requested(Some("262144")));
+        assert!(!context_limit_requested(None));
+        assert!(!context_limit_requested(Some(" ")));
         let positions = usize::try_from(i32::MAX).unwrap_or(usize::MAX);
         assert_eq!(
             context_limit_from(Some(&usize::MAX.to_string()), 0)?,
             positions
         );
         Ok(())
+    }
+
+    /// The plan-shaped default: explicit request > machine fit > model max,
+    /// with Python's 4096-token floor and `--allow-swap` lifting the fit.
+    #[test]
+    fn the_default_window_follows_the_machine_fit_under_the_model_maximum() {
+        // A fit below the model max is the default serving window.
+        assert_eq!(
+            select_context_limit(1_048_576, None, Some(303_104)),
+            303_104
+        );
+        // A fit above the model max cannot widen past the model max.
+        assert_eq!(
+            select_context_limit(1_048_576, None, Some(2_000_000)),
+            1_048_576
+        );
+        // No fit plan (or --allow-swap passing no fit): the model max.
+        assert_eq!(select_context_limit(1_048_576, None, None), 1_048_576);
+        assert_eq!(select_context_limit(1_048_576, None, Some(0)), 1_048_576);
+        // An unknown model max does not cap the fit; only the floor and
+        // DEFAULT_CONTEXT_LIMIT remain when everything is unknown.
+        assert_eq!(select_context_limit(0, None, Some(303_104)), 303_104);
+        assert_eq!(select_context_limit(0, None, None), DEFAULT_CONTEXT_LIMIT);
+        // The 4096 floor applies to a small fit and to an explicit request.
+        assert_eq!(select_context_limit(1_048_576, None, Some(2048)), 4_096);
+        assert_eq!(
+            select_context_limit(1_048_576, Some(2048), Some(303_104)),
+            4_096
+        );
+        // An explicit window always wins over the fit (inside it, past it,
+        // and capped only by the model max).
+        assert_eq!(
+            select_context_limit(1_048_576, Some(262_144), Some(303_104)),
+            262_144
+        );
+        assert_eq!(
+            select_context_limit(1_048_576, Some(500_000), Some(303_104)),
+            500_000
+        );
+        assert_eq!(
+            select_context_limit(1_048_576, Some(4_000_000), Some(303_104)),
+            1_048_576
+        );
+        // Python's floor is outside its model-max min: a pack declaring fewer
+        // than 4096 tokens still serves the floor.
+        assert_eq!(select_context_limit(2048, None, Some(4096)), 4_096);
     }
 
     /// A setting that is not a positive whole number is refused, not ignored.

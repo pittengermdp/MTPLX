@@ -17,12 +17,13 @@ use mtplx_engine::EngineState;
 use mtplx_telemetry::{
     BankEntryBytesTelemetry, BankEntryTelemetry, BankLimitsTelemetry, BankStatsTelemetry,
     BlockDrafterTelemetry, CommandBufferTelemetry, ContextCopyTelemetry, EnginePhase,
-    EngineTelemetry, FanTelemetry, InFlightTelemetry, LastLookupTelemetry, LifetimeTelemetry,
-    MemoryCapsTelemetry, MemoryPlanTelemetry, MemoryTelemetry, ModelTelemetry,
+    EngineTelemetry, FanTelemetry, GuardDegradedStepTelemetry, GuardEventTelemetry,
+    InFlightTelemetry, LastLookupTelemetry, LifetimeTelemetry, MemoryCapsTelemetry,
+    MemoryPlanTelemetry, MemoryPressureTelemetry, MemoryTelemetry, ModelTelemetry,
     PrefillRatesTelemetry, PrefillWidthTelemetry, ProfileTelemetry, RequestSummaryTelemetry,
     RequestTelemetry, RollingTelemetry, RuntimeManifestTelemetry, SamplerTelemetry,
     SchedulerTelemetry, ServerTelemetry, SessionBankTelemetry, SettingTelemetry, SettingValue,
-    SpeculationTelemetry, SsdTelemetry, TelemetrySnapshot, ThermalTelemetry,
+    SpeculationTelemetry, SsdTelemetry, SystemMemoryTelemetry, TelemetrySnapshot, ThermalTelemetry,
     ThinkingGuardTelemetry, ThroughputPointTelemetry, VerifyWidthTelemetry, WarmupTelemetry,
 };
 use serde_json::{Map, Value};
@@ -280,12 +281,13 @@ pub(super) fn snapshot(state: &AppState) -> TelemetrySnapshot {
         batched_mtp_rounds: status.batched_mtp_rounds,
         largest_batch: status.largest_batch,
     };
-    let memory = MemoryTelemetry {
-        active_bytes: status.mlx_active_bytes.map(usize_to_u64),
-        peak_bytes: status.mlx_peak_bytes.map(usize_to_u64),
-        vision_resident_bytes: status.vision_resident_bytes,
-        caps: status.memory_caps.as_ref().map(memory_caps_telemetry),
-    };
+    let plan = super::memory_plan_typed(state);
+    let memory = memory_telemetry(
+        &status,
+        &plan,
+        mtplx_thermal::os_memory::phys_footprint_bytes(None),
+    );
+    let memory_pressure = memory_pressure_telemetry(&state.pressure.snapshot());
     TelemetrySnapshot {
         schema_version: mtplx_telemetry::SCHEMA_VERSION,
         captured_at_s: now,
@@ -313,7 +315,8 @@ pub(super) fn snapshot(state: &AppState) -> TelemetrySnapshot {
             lifetime,
         },
         memory,
-        memory_plan: Some(memory_plan_telemetry(&super::memory_plan_typed(state))),
+        memory_plan: Some(memory_plan_telemetry(&plan)),
+        memory_pressure,
         session_bank: session_bank(status.session_bank.as_ref(), status.bank_report.as_ref()),
         thermal: Some(thermal_telemetry(state)),
         settings: crate::settings_view::current(state)
@@ -405,6 +408,213 @@ fn memory_caps_telemetry(caps: &mtplx_engine::memory::MemoryCaps) -> MemoryCapsT
                 source: rule.source.clone(),
             }),
     }
+}
+
+/// The memory block: MLX use, startup caps and the attribution fields of
+/// `/v1/mtplx/snapshot`'s `mem`.
+fn memory_telemetry(
+    status: &mtplx_engine::EngineStatus,
+    plan: &mtplx_engine::memory_plan::MemoryPlan,
+    footprint_bytes: Option<u64>,
+) -> MemoryTelemetry {
+    let weights = if plan.available {
+        plan.model_weights_bytes
+    } else {
+        0
+    };
+    let bank_bytes = status.session_bank.as_ref().map_or(0, |bank| bank.bytes);
+    let attribution = crate::memory_footprint::memory_attribution(
+        status.mlx_active_bytes.map(usize_to_u64),
+        status.mlx_cache_bytes.map(usize_to_u64),
+        weights,
+        bank_bytes,
+        footprint_bytes,
+    );
+    MemoryTelemetry {
+        active_bytes: status.mlx_active_bytes.map(usize_to_u64),
+        cache_bytes: status.mlx_cache_bytes.map(usize_to_u64),
+        peak_bytes: status.mlx_peak_bytes.map(usize_to_u64),
+        vision_resident_bytes: status.vision_resident_bytes,
+        model_weights_bytes: attribution_u64(&attribution, "model_weights_bytes"),
+        session_bank_bytes: attribution_u64(&attribution, "session_bank_bytes"),
+        generation_working_bytes: attribution_u64(&attribution, "generation_working_bytes"),
+        phys_footprint_bytes: attribution_u64(&attribution, "phys_footprint_bytes"),
+        host_overhang_bytes: attribution_u64(&attribution, "host_overhang_bytes"),
+        caps: status.memory_caps.as_ref().map(memory_caps_telemetry),
+    }
+}
+
+fn attribution_u64(attribution: &Value, key: &str) -> Option<u64> {
+    attribution.get(key).and_then(Value::as_u64)
+}
+
+/// The pressure-guard block: live readings, guard health and the last eight
+/// events, in the typed schema.
+fn memory_pressure_telemetry(
+    snapshot: &crate::memory_guard::PressureSnapshot,
+) -> MemoryPressureTelemetry {
+    let health = &snapshot.health;
+    MemoryPressureTelemetry {
+        level: snapshot.level,
+        source: snapshot.source.clone(),
+        allocator_fraction: snapshot.allocator_fraction,
+        system_available_bytes: snapshot.system_available_bytes,
+        guard_degraded: health
+            .get("guard_degraded")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        degraded: health
+            .get("degraded")
+            .and_then(Value::as_array)
+            .map(|steps| {
+                steps
+                    .iter()
+                    .filter_map(guard_degraded_step_telemetry)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        guard_errors: health.get("errors").and_then(Value::as_u64).unwrap_or(0),
+        guard_last_error: health
+            .get("last_error")
+            .and_then(guard_degraded_step_telemetry),
+        events: snapshot.events.iter().map(guard_event_telemetry).collect(),
+    }
+}
+
+fn guard_degraded_step_telemetry(value: &Value) -> Option<GuardDegradedStepTelemetry> {
+    value.as_object()?;
+    Some(GuardDegradedStepTelemetry {
+        location: string_at(value, "where").unwrap_or_default(),
+        error: string_at(value, "error").unwrap_or_default(),
+        ts: f64_at(value, "ts").unwrap_or(0.0),
+    })
+}
+
+/// Parse one guard event. Known `pressure_trim` fields become typed values;
+/// every other field, or a value whose type does not fit, is carried in
+/// [`GuardEventTelemetry::detail`] so a future action is never truncated.
+fn guard_event_telemetry(value: &Value) -> GuardEventTelemetry {
+    let Some(object) = value.as_object() else {
+        return GuardEventTelemetry {
+            detail: Some(setting_value(value)),
+            ..GuardEventTelemetry::default()
+        };
+    };
+    let mut event = GuardEventTelemetry::default();
+    let mut detail = Vec::new();
+    for (key, value) in object {
+        let modeled = match key.as_str() {
+            "ts" => {
+                if value.is_null() {
+                    true
+                } else if let Some(ts) = value.as_f64() {
+                    event.ts = ts;
+                    true
+                } else {
+                    false
+                }
+            }
+            "action" => {
+                if value.is_null() {
+                    true
+                } else if let Some(action) = value.as_str() {
+                    action.clone_into(&mut event.action);
+                    true
+                } else {
+                    false
+                }
+            }
+            "level" => parse_optional(
+                value,
+                |value| value.as_u64().and_then(|raw| u8::try_from(raw).ok()),
+                &mut event.level,
+            ),
+            "level_source" => parse_optional(
+                value,
+                |value| value.as_str().map(str::to_owned),
+                &mut event.level_source,
+            ),
+            "allocator_fraction" => {
+                parse_optional(value, Value::as_f64, &mut event.allocator_fraction)
+            }
+            "system_available_bytes" => {
+                parse_optional(value, Value::as_u64, &mut event.system_available_bytes)
+            }
+            "system_thrashing" => {
+                parse_optional(value, Value::as_bool, &mut event.system_thrashing)
+            }
+            "system_compressor_full" => {
+                parse_optional(value, Value::as_bool, &mut event.system_compressor_full)
+            }
+            "system_memory" => {
+                parse_optional(value, system_memory_telemetry, &mut event.system_memory)
+            }
+            "phys_footprint_bytes" => {
+                parse_optional(value, Value::as_u64, &mut event.phys_footprint_bytes)
+            }
+            "bank_entries_evicted" => parse_optional(
+                value,
+                |value| value.as_u64().and_then(|raw| usize::try_from(raw).ok()),
+                &mut event.bank_entries_evicted,
+            ),
+            "bank_bytes_after" => parse_optional(value, Value::as_u64, &mut event.bank_bytes_after),
+            "deferred_s" => parse_optional(value, Value::as_f64, &mut event.deferred_s),
+            "trim_error" => parse_optional(
+                value,
+                |value| value.as_str().map(str::to_owned),
+                &mut event.trim_error,
+            ),
+            "guard_degraded" => parse_optional(value, Value::as_bool, &mut event.guard_degraded),
+            _ => false,
+        };
+        if !modeled {
+            detail.push((key.clone(), setting_value(value)));
+        }
+    }
+    if !detail.is_empty() {
+        event.detail = Some(SettingValue::Object(detail));
+    }
+    event
+}
+
+/// Bind an optional typed field. A `null` value is modeled as `None`; a value
+/// of the wrong type leaves the slot empty and returns `false` so the caller
+/// keeps the raw value in the event's detail object.
+fn parse_optional<T>(
+    value: &Value,
+    parse: impl FnOnce(&Value) -> Option<T>,
+    slot: &mut Option<T>,
+) -> bool {
+    if value.is_null() {
+        return true;
+    }
+    let Some(parsed) = parse(value) else {
+        return false;
+    };
+    *slot = Some(parsed);
+    true
+}
+
+/// One event's `system_memory` reading, in the probe's JSON shape.
+fn system_memory_telemetry(value: &Value) -> Option<SystemMemoryTelemetry> {
+    value.as_object()?;
+    Some(SystemMemoryTelemetry {
+        available_bytes: u64_at(value, "available_bytes").unwrap_or(0),
+        total_bytes: u64_at(value, "total_bytes").unwrap_or(0),
+        memorystatus_level: i64_at(value, "memorystatus_level")
+            .and_then(|level| i32::try_from(level).ok())
+            .unwrap_or(0),
+        free_bytes: u64_at(value, "free_bytes"),
+        file_backed_bytes: u64_at(value, "file_backed_bytes"),
+        wired_bytes: u64_at(value, "wired_bytes"),
+        compressor_bytes: u64_at(value, "compressor_bytes"),
+        swap_used_bytes: u64_at(value, "swap_used_bytes"),
+        inactive_bytes: u64_at(value, "inactive_bytes"),
+        purgeable_bytes: u64_at(value, "purgeable_bytes"),
+        speculative_bytes: u64_at(value, "speculative_bytes"),
+        internal_bytes: u64_at(value, "internal_bytes"),
+        reclaimable_inactive_credit_bytes: u64_at(value, "reclaimable_inactive_credit_bytes"),
+    })
 }
 
 fn memory_plan_telemetry(plan: &mtplx_engine::memory_plan::MemoryPlan) -> MemoryPlanTelemetry {
@@ -867,6 +1077,10 @@ fn f64_at(value: &Value, key: &str) -> Option<f64> {
     value.get(key).and_then(Value::as_f64)
 }
 
+fn u64_at(value: &Value, key: &str) -> Option<u64> {
+    value.get(key).and_then(Value::as_u64)
+}
+
 fn i64_at(value: &Value, key: &str) -> Option<i64> {
     value.get(key).and_then(Value::as_i64)
 }
@@ -991,5 +1205,439 @@ mod tests {
         let copy = spec.context_copy.expect("copy stats");
         assert_eq!(copy.hits, 3);
         assert_eq!(row["speculation"]["verify_width_counts"]["3"], 30);
+    }
+
+    fn engine_status(active: Option<u64>, cache: Option<u64>) -> mtplx_engine::EngineStatus {
+        serde_json::from_value(serde_json::json!({
+            "state": "ready",
+            "pack": "/packs/q",
+            "mlx_active_bytes": active,
+            "mlx_cache_bytes": cache,
+            "mlx_peak_bytes": 36_u64 << 30,
+            "vision_resident_bytes": 1_u64 << 30,
+            "session_bank": {
+                "entries": 1,
+                "bytes": 3_u64 << 30,
+                "hits": 0,
+                "misses": 0,
+                "evicted": 0,
+            },
+            "memory_caps": {
+                "applied": true,
+                "total_ram_bytes": 128_u64 << 30,
+                "memory_limit_bytes": 96_u64 << 30,
+                "memory_limit_source": "default",
+                "wired_limit_bytes": 82_u64 << 30,
+                "wired_limit_requested_bytes": null,
+                "system_wired_limit_bytes": null,
+                "error": null,
+                "command_buffer": {"value_mb": 50, "source": "default:mlx_default"},
+            },
+        }))
+        .expect("a status with memory figures parses")
+    }
+
+    fn plan(available: bool) -> mtplx_engine::memory_plan::MemoryPlan {
+        mtplx_engine::memory_plan::MemoryPlan {
+            available,
+            model_weights_bytes: 20 << 30,
+            ..mtplx_engine::memory_plan::MemoryPlan::default()
+        }
+    }
+
+    #[test]
+    fn memory_telemetry_mirrors_the_snapshot_attribution() {
+        let status = engine_status(Some(30 << 30), Some(2 << 30));
+        let memory = memory_telemetry(&status, &plan(true), Some(40 << 30));
+        assert_eq!(memory.active_bytes, Some(30 << 30));
+        assert_eq!(memory.cache_bytes, Some(2 << 30));
+        assert_eq!(memory.peak_bytes, Some(36 << 30));
+        assert_eq!(memory.vision_resident_bytes, Some(1 << 30));
+        assert_eq!(memory.model_weights_bytes, Some(20 << 30));
+        assert_eq!(memory.session_bank_bytes, Some(3 << 30));
+        assert_eq!(memory.generation_working_bytes, Some(7 << 30));
+        assert_eq!(memory.phys_footprint_bytes, Some(40 << 30));
+        assert_eq!(memory.host_overhang_bytes, Some(8 << 30));
+        let caps = memory.caps.expect("caps");
+        assert_eq!(
+            caps.command_buffer.as_ref().map(|rule| rule.value_mb),
+            Some(Some(50))
+        );
+        let attribution = crate::memory_footprint::memory_attribution(
+            Some(30 << 30),
+            Some(2 << 30),
+            20 << 30,
+            3 << 30,
+            Some(40 << 30),
+        );
+        assert_eq!(attribution["model_weights_bytes"], 20_u64 << 30);
+        assert_eq!(attribution["session_bank_bytes"], 3_u64 << 30);
+        assert_eq!(attribution["generation_working_bytes"], 7_u64 << 30);
+        assert_eq!(attribution["phys_footprint_bytes"], 40_u64 << 30);
+        assert_eq!(attribution["host_overhang_bytes"], 8_u64 << 30);
+    }
+
+    #[test]
+    fn memory_telemetry_keeps_absent_attribution_values_empty() {
+        let without_active = memory_telemetry(
+            &engine_status(None, Some(2 << 30)),
+            &plan(false),
+            Some(40 << 30),
+        );
+        assert_eq!(without_active.active_bytes, None);
+        assert_eq!(without_active.cache_bytes, Some(2 << 30));
+        assert_eq!(without_active.model_weights_bytes, Some(0));
+        assert_eq!(without_active.session_bank_bytes, Some(3 << 30));
+        assert_eq!(without_active.generation_working_bytes, None);
+        assert_eq!(without_active.phys_footprint_bytes, None);
+        assert_eq!(without_active.host_overhang_bytes, None);
+
+        let without_cache = memory_telemetry(
+            &engine_status(Some(30 << 30), None),
+            &plan(true),
+            Some(40 << 30),
+        );
+        assert_eq!(without_cache.cache_bytes, None);
+        assert_eq!(without_cache.generation_working_bytes, None);
+        assert_eq!(without_cache.phys_footprint_bytes, Some(40 << 30));
+        assert_eq!(without_cache.host_overhang_bytes, None);
+
+        let without_footprint = memory_telemetry(
+            &engine_status(Some(30 << 30), Some(2 << 30)),
+            &plan(true),
+            None,
+        );
+        assert_eq!(without_footprint.generation_working_bytes, Some(7 << 30));
+        assert_eq!(without_footprint.phys_footprint_bytes, None);
+        assert_eq!(without_footprint.host_overhang_bytes, None);
+    }
+
+    fn pressure_trim_event() -> Value {
+        serde_json::json!({
+            "ts": 1_900_000_000.5,
+            "action": "pressure_trim",
+            "level": 2,
+            "level_source": "allocator",
+            "allocator_fraction": 0.977,
+            "system_available_bytes": 3_000_000_000_u64,
+            "system_thrashing": false,
+            "system_compressor_full": false,
+            "system_memory": {
+                "available_bytes": 3_000_000_000_u64,
+                "free_bytes": 1_000_000_000_u64,
+                "file_backed_bytes": 2_000_000_000_u64,
+                "wired_bytes": 10_000_000_000_u64,
+                "compressor_bytes": 500_000_000_u64,
+                "swap_used_bytes": 0_u64,
+                "total_bytes": 137_438_953_472_u64,
+                "memorystatus_level": 1,
+                "inactive_bytes": 4_000_000_000_u64,
+                "purgeable_bytes": 1_500_000_000_u64,
+                "speculative_bytes": 200_000_000_u64,
+                "internal_bytes": 60_000_000_000_u64,
+                "reclaimable_inactive_credit_bytes": 2_000_000_000_u64
+            },
+            "phys_footprint_bytes": 80_000_000_000_u64,
+            "bank_entries_evicted": 2,
+            "bank_bytes_after": 1_000_000_000_u64,
+            "deferred_s": 12.5,
+            "trim_error": "the bank refused",
+            "guard_degraded": true,
+            "future_field": {"nested": true}
+        })
+    }
+
+    fn armed_event() -> Value {
+        serde_json::json!({
+            "ts": 1_900_000_001.0,
+            "action": "pressure_abort_armed",
+            "level": 4,
+            "streak": 3
+        })
+    }
+
+    fn shed_event() -> Value {
+        serde_json::json!({
+            "ts": 1_900_000_002.0,
+            "action": "prefill_shed_before_abort",
+            "level": "critical",
+            "pool_bytes": 5_u64,
+            "system_memory": null,
+            "trim_error": null,
+            "future_null": null
+        })
+    }
+
+    fn assert_pressure_trim_event(event: &GuardEventTelemetry) {
+        assert_eq!(event.action, "pressure_trim");
+        assert_eq!(event.level, Some(2));
+        assert_eq!(event.level_source.as_deref(), Some("allocator"));
+        assert_eq!(event.allocator_fraction, Some(0.977));
+        assert_eq!(event.system_available_bytes, Some(3_000_000_000));
+        assert_eq!(event.system_thrashing, Some(false));
+        assert_eq!(event.system_compressor_full, Some(false));
+        assert_eq!(event.phys_footprint_bytes, Some(80_000_000_000));
+        assert_eq!(event.bank_entries_evicted, Some(2));
+        assert_eq!(event.bank_bytes_after, Some(1_000_000_000));
+        assert_eq!(event.deferred_s, Some(12.5));
+        assert_eq!(event.trim_error.as_deref(), Some("the bank refused"));
+        assert_eq!(event.guard_degraded, Some(true));
+        let memory = event.system_memory.as_ref().expect("system memory");
+        assert_eq!(memory.available_bytes, 3_000_000_000);
+        assert_eq!(memory.total_bytes, 137_438_953_472);
+        assert_eq!(memory.memorystatus_level, 1);
+        assert_eq!(memory.free_bytes, Some(1_000_000_000));
+        assert_eq!(memory.file_backed_bytes, Some(2_000_000_000));
+        assert_eq!(memory.wired_bytes, Some(10_000_000_000));
+        assert_eq!(memory.compressor_bytes, Some(500_000_000));
+        assert_eq!(memory.swap_used_bytes, Some(0));
+        assert_eq!(memory.inactive_bytes, Some(4_000_000_000));
+        assert_eq!(memory.purgeable_bytes, Some(1_500_000_000));
+        assert_eq!(memory.speculative_bytes, Some(200_000_000));
+        assert_eq!(memory.internal_bytes, Some(60_000_000_000));
+        assert_eq!(
+            memory.reclaimable_inactive_credit_bytes,
+            Some(2_000_000_000)
+        );
+        assert_eq!(
+            event.detail,
+            Some(SettingValue::Object(vec![(
+                "future_field".into(),
+                SettingValue::Object(vec![("nested".into(), SettingValue::Bool(true))])
+            )]))
+        );
+    }
+
+    #[test]
+    fn pressure_readings_health_and_events_parse_into_typed_fields() {
+        let snapshot = crate::memory_guard::PressureSnapshot {
+            level: 2,
+            source: "allocator".to_owned(),
+            allocator_fraction: 0.977,
+            system_available_bytes: Some(3_000_000_000),
+            events: vec![pressure_trim_event(), armed_event(), shed_event()],
+            health: serde_json::json!({
+                "guard_degraded": true,
+                "degraded": [
+                    {"where": "pressure_trim", "error": "the bank refused", "ts": 1_900_000_000.5},
+                    {"where": "dynamic_ceiling", "error": "no room", "ts": 1_900_000_001.5}
+                ],
+                "errors": 3,
+                "last_error": {"where": "dynamic_ceiling", "error": "no room", "ts": 1_900_000_001.5}
+            }),
+        };
+        let pressure = memory_pressure_telemetry(&snapshot);
+        assert_eq!(pressure.level, 2);
+        assert_eq!(pressure.source, "allocator");
+        assert!((pressure.allocator_fraction - 0.977).abs() < f64::EPSILON);
+        assert_eq!(pressure.system_available_bytes, Some(3_000_000_000));
+        assert!(pressure.guard_degraded);
+        assert_eq!(pressure.guard_errors, 3);
+        assert_eq!(pressure.degraded.len(), 2);
+        assert_eq!(pressure.degraded[1].location, "dynamic_ceiling");
+        let last = pressure.guard_last_error.as_ref().expect("last error");
+        assert_eq!(last.location, "dynamic_ceiling");
+        assert_eq!(last.error, "no room");
+        assert!((last.ts - 1_900_000_001.5).abs() < f64::EPSILON);
+
+        let trim = &pressure.events[0];
+        assert!((trim.ts - 1_900_000_000.5).abs() < f64::EPSILON);
+        assert_pressure_trim_event(trim);
+
+        let armed = &pressure.events[1];
+        assert_eq!(armed.action, "pressure_abort_armed");
+        assert_eq!(armed.level, Some(4));
+        assert_eq!(armed.system_memory, None);
+        assert_eq!(
+            armed.detail,
+            Some(SettingValue::Object(vec![(
+                "streak".into(),
+                SettingValue::Integer(3)
+            )]))
+        );
+
+        let shed = &pressure.events[2];
+        assert_eq!(shed.action, "prefill_shed_before_abort");
+        assert_eq!(shed.level, None);
+        assert_eq!(shed.system_memory, None);
+        assert_eq!(shed.trim_error, None);
+        assert_eq!(
+            shed.detail,
+            Some(SettingValue::Object(vec![
+                ("level".into(), SettingValue::String("critical".into())),
+                ("pool_bytes".into(), SettingValue::Integer(5)),
+                ("future_null".into(), SettingValue::Null),
+            ]))
+        );
+    }
+
+    #[test]
+    fn a_non_object_guard_event_keeps_its_payload_as_detail() {
+        let snapshot = crate::memory_guard::PressureSnapshot {
+            level: 0,
+            source: "macos".to_owned(),
+            allocator_fraction: 0.0,
+            system_available_bytes: None,
+            events: vec![serde_json::json!("unexpected")],
+            health: serde_json::json!({}),
+        };
+        let pressure = memory_pressure_telemetry(&snapshot);
+        assert_eq!(pressure.events.len(), 1);
+        assert_eq!(pressure.events[0].action, "");
+        assert_eq!(
+            pressure.events[0].detail,
+            Some(SettingValue::String("unexpected".into()))
+        );
+        assert!(!pressure.guard_degraded);
+        assert!(pressure.degraded.is_empty());
+        assert_eq!(pressure.guard_errors, 0);
+        assert_eq!(pressure.guard_last_error, None);
+    }
+
+    #[test]
+    fn guard_health_degrades_clears_and_keeps_the_last_error() {
+        let state = crate::memory_guard::PressureState::new();
+        let fresh = memory_pressure_telemetry(&state.snapshot());
+        assert_eq!(fresh.level, 0);
+        assert_eq!(fresh.source, "macos");
+        assert!(fresh.allocator_fraction.abs() < f64::EPSILON);
+        assert_eq!(fresh.system_available_bytes, None);
+        assert!(!fresh.guard_degraded);
+        assert_eq!(fresh.guard_errors, 0);
+        assert_eq!(fresh.guard_last_error, None);
+        assert!(fresh.events.is_empty());
+
+        state.set_reading(2, "allocator", 0.977, Some(3_000_000_000));
+        state.note_error("pressure_trim", "the bank refused");
+        let degraded = memory_pressure_telemetry(&state.snapshot());
+        assert_eq!(degraded.level, 2);
+        assert!(degraded.guard_degraded);
+        assert_eq!(degraded.guard_errors, 1);
+        assert_eq!(degraded.degraded.len(), 1);
+        assert_eq!(degraded.degraded[0].location, "pressure_trim");
+        assert_eq!(degraded.degraded[0].error, "the bank refused");
+        let last = degraded.guard_last_error.as_ref().expect("last error");
+        assert_eq!(last.location, "pressure_trim");
+
+        state.note_ok("pressure_trim");
+        let recovered = memory_pressure_telemetry(&state.snapshot());
+        assert!(!recovered.guard_degraded);
+        assert_eq!(recovered.guard_errors, 1);
+        assert!(recovered.degraded.is_empty());
+        assert_eq!(
+            recovered
+                .guard_last_error
+                .as_ref()
+                .map(|step| step.error.as_str()),
+            Some("the bank refused")
+        );
+    }
+
+    fn route_state() -> Option<std::sync::Arc<crate::AppState>> {
+        let pack = std::env::var_os("MTPLX_PARITY_PACK").map_or_else(
+            || {
+                std::path::Path::new(&std::env::var_os("HOME").unwrap_or_default())
+                    .join(".mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality")
+            },
+            std::path::PathBuf::from,
+        );
+        if mtplx_pack::tokenizer_json_path(&pack).is_err() {
+            eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+            return None;
+        }
+        let tokenizer =
+            std::sync::Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the tokenizer loads"));
+        let backend = std::sync::Arc::new(crate::FakeBackend::new(tokenizer, &pack));
+        let state = crate::AppState::with_backend(&pack, None, backend).expect("the state builds");
+        state.set_fans(crate::thermal::Fans::from_lookup(|key| match key {
+            "HOME" => Some("/nonexistent".to_owned()),
+            "PATH" => Some(String::new()),
+            "MTPLX_THERMALFORGE_FORBID_LIVE" => Some("1".to_owned()),
+            _ => None,
+        }));
+        Some(state)
+    }
+
+    #[tokio::test]
+    async fn a_seeded_pressure_guard_reaches_the_native_route() {
+        let Some(state) = route_state() else { return };
+        state
+            .pressure
+            .set_reading(2, "allocator", 0.977, Some(3_000_000_000));
+        state
+            .pressure
+            .note_error("pressure_trim", "the bank refused");
+        state.pressure.record_event(pressure_trim_event());
+        state.pressure.record_event(armed_event());
+
+        let response = super::telemetry(axum::extract::State(std::sync::Arc::clone(&state))).await;
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some(mtplx_telemetry::CONTENT_TYPE)
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(mtplx_telemetry::VERSION_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u16>().ok()),
+            Some(mtplx_telemetry::SCHEMA_VERSION)
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("the native frame");
+        let snapshot = mtplx_telemetry::decode(&bytes).expect("a schema-3 snapshot");
+        assert_eq!(snapshot.schema_version, mtplx_telemetry::SCHEMA_VERSION);
+        assert_eq!(mtplx_telemetry::SCHEMA_VERSION, 3);
+        assert_eq!(snapshot.server.implementation, "mtplx-rs");
+        assert!(snapshot.memory_plan.is_some());
+        assert!(
+            snapshot
+                .memory
+                .model_weights_bytes
+                .is_some_and(|bytes| bytes > 0)
+        );
+        assert_eq!(snapshot.memory.session_bank_bytes, Some(0));
+        assert_eq!(snapshot.memory.active_bytes, None);
+        assert_eq!(snapshot.memory.cache_bytes, None);
+        assert_eq!(snapshot.memory.generation_working_bytes, None);
+        assert_eq!(snapshot.memory.phys_footprint_bytes, None);
+        assert_eq!(snapshot.memory.host_overhang_bytes, None);
+
+        let pressure = &snapshot.memory_pressure;
+        assert_eq!(pressure.level, 2);
+        assert_eq!(pressure.source, "allocator");
+        assert!((pressure.allocator_fraction - 0.977).abs() < f64::EPSILON);
+        assert_eq!(pressure.system_available_bytes, Some(3_000_000_000));
+        assert!(pressure.guard_degraded);
+        assert_eq!(pressure.guard_errors, 1);
+        assert_eq!(pressure.degraded.len(), 1);
+        assert_eq!(pressure.degraded[0].location, "pressure_trim");
+        assert_eq!(pressure.degraded[0].error, "the bank refused");
+        assert!(pressure.degraded[0].ts > 0.0);
+        assert_eq!(
+            pressure
+                .guard_last_error
+                .as_ref()
+                .map(|step| step.location.as_str()),
+            Some("pressure_trim")
+        );
+        assert_eq!(pressure.events.len(), 2);
+        let trim = &pressure.events[0];
+        assert!(trim.ts > 0.0);
+        assert_pressure_trim_event(trim);
+        let armed = &pressure.events[1];
+        assert_eq!(armed.action, "pressure_abort_armed");
+        assert_eq!(armed.level, Some(4));
+        assert_eq!(
+            armed.detail,
+            Some(SettingValue::Object(vec![(
+                "streak".into(),
+                SettingValue::Integer(3)
+            )]))
+        );
     }
 }

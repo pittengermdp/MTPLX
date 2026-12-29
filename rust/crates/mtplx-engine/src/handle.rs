@@ -158,6 +158,13 @@ pub struct EngineStatus {
     /// The most tokens a context may hold.
     #[serde(default)]
     pub context_limit: Option<usize>,
+    /// Whether `MTPLX_CONTEXT_LIMIT` requested the window explicitly, rather
+    /// than the startup memory plan selecting it from the machine fit.
+    /// Statuses written before this field existed reported a fixed window
+    /// that the server passed to the plan as the requested context, so
+    /// deserialization keeps that reading.
+    #[serde(default = "context_explicit_default")]
+    pub context_explicit: bool,
     /// The width the engine's prefill runs at; `/health` shows it under
     /// `engine`.
     #[serde(default)]
@@ -185,6 +192,14 @@ pub struct EngineStatus {
     /// Live parameter bytes of the loaded block drafter, weights only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_drafter_resident_bytes: Option<u64>,
+    /// Whether `--allow-swap` / `MTPLX_ALLOW_SWAP` accepted serving past the
+    /// machine's memory fit for the default window and final plan.
+    #[serde(default)]
+    pub allow_swap: bool,
+    /// The planning-RAM budget from `--memory-budget` / `MTPLX_MEMORY_BUDGET`,
+    /// when one was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_budget_bytes: Option<u64>,
     /// The machine-aware memory plan this engine started with.
     #[serde(skip)]
     pub memory_plan: Option<crate::memory_plan::MemoryPlan>,
@@ -222,6 +237,12 @@ pub struct EngineStatus {
     /// What the startup warm-up generation did, when the engine ran one.
     #[serde(default)]
     pub warmup: Option<WarmupReport>,
+}
+
+/// The default for [`EngineStatus::context_explicit`] when a status predates
+/// the field.
+const fn context_explicit_default() -> bool {
+    true
 }
 
 /// What the server asks the engine's session bank to do.
@@ -632,6 +653,10 @@ impl EngineHandle {
     /// As [`EngineHandle::spawn`].
     pub fn spawn_banked(pack: PathBuf, config: EngineConfig, bank: BankOptions) -> Result<Self> {
         let tokenizer = Arc::new(load_tokenizer(&pack)?);
+        let allow_swap = memory_plan::allow_swap_from_env();
+        let memory_budget_bytes = memory_plan::memory_budget_from_env();
+        let context_explicit =
+            crate::context_limit_requested(std::env::var("MTPLX_CONTEXT_LIMIT").ok().as_deref());
         let status = Arc::new(RwLock::new(EngineStatus {
             state: EngineState::Loading,
             pack: pack.display().to_string(),
@@ -649,6 +674,7 @@ impl EngineHandle {
             batched_mtp_rounds: 0,
             largest_batch: 0,
             context_limit: None,
+            context_explicit,
             prefill_width: None,
             mlx_active_bytes: None,
             mlx_cache_bytes: None,
@@ -657,6 +683,8 @@ impl EngineHandle {
             mtp_depth: None,
             block_width: None,
             block_drafter_resident_bytes: None,
+            allow_swap,
+            memory_budget_bytes,
             memory_plan: None,
             generation_mode: None,
             adaptive_block_width: false,
@@ -675,7 +703,18 @@ impl EngineHandle {
             .spawn({
                 let status = Arc::clone(&status);
                 let tokenizer = Arc::clone(&tokenizer);
-                move || run(&pack, tokenizer, config, &bank, &status, &receiver)
+                move || {
+                    run(
+                        &pack,
+                        tokenizer,
+                        config,
+                        &bank,
+                        &status,
+                        &receiver,
+                        allow_swap,
+                        memory_budget_bytes,
+                    )
+                }
             })
             .map_err(|e| Error::Request(format!("starting the engine thread: {e}")))?;
         Ok(Self {
@@ -833,6 +872,8 @@ fn run(
     bank: &BankOptions,
     status: &RwLock<EngineStatus>,
     jobs: &Receiver<Job>,
+    allow_swap: bool,
+    memory_budget_bytes: Option<u64>,
 ) {
     // The caps before the load: the driver wires the weights under them.
     let caps = memory::apply();
@@ -841,7 +882,7 @@ fn run(
     // one, eviction is per page and a tiny kernel holds nothing.
     let keepalive = memory::Keepalive::from_env(caps.applied && caps.wired_limit_bytes > 0);
     let started = Instant::now();
-    let engine = match load_engine(pack, tokenizer, &config) {
+    let mut engine = match load_engine(pack, tokenizer, &config) {
         Ok(engine) => engine,
         Err(error) => {
             let message = error.to_string();
@@ -853,6 +894,27 @@ fn run(
     // The load's own seconds, before the warm-up: the warm-up's time is in
     // its own report, not in the load's.
     let load_seconds = started.elapsed().as_secs_f64();
+    // The plan shapes the default serving window before the warm-up and
+    // before Ready, so every report of the context window and memory plan
+    // already agrees with what requests are served.
+    let (fit_plan, plan, context_window) =
+        startup_plan(pack, &engine, &caps, allow_swap, memory_budget_bytes);
+    if fit_plan.available && !fit_plan.model_fits && !allow_swap {
+        tracing::warn!(
+            context_window,
+            "the model does not fit this machine's memory; the default context window is the floor"
+        );
+    }
+    if allow_swap && plan.context_overcommitted {
+        tracing::warn!(
+            fit = plan.context_window_fit,
+            window = plan.context_window_resolved,
+            "memory plan: --allow-swap selected a window past the machine fit; expect swap past the fit"
+        );
+    }
+    if engine.context_limit() != context_window {
+        engine.set_context_limit(context_window);
+    }
     if config.warmup_tokens > 0 {
         let report = warmup(&engine, &config);
         update(status, |s| s.warmup = Some(report));
@@ -861,6 +923,10 @@ fn run(
         s.state = EngineState::Ready;
         s.load_seconds = Some(load_seconds);
         s.context_limit = Some(engine.context_limit());
+        s.context_explicit = engine.context_explicit();
+        s.allow_swap = allow_swap;
+        s.memory_budget_bytes = memory_budget_bytes;
+        s.memory_plan = Some(plan.clone());
         s.prefill_width = Some(engine.prefill_width());
         s.mtp_depth = (config.mtp_depth > 0).then_some(config.mtp_depth);
         s.block_width = (config.block_width > 0).then_some(config.block_width);
@@ -876,19 +942,6 @@ fn run(
         s.draft_temperature = (config.draft_temperature > 0.0).then_some(config.draft_temperature);
         s.block_prefix_restore = bank.enabled && bank.inexact;
     });
-    let plan = memory_plan::plan_pack(
-        pack,
-        &memory_plan::PackPlanOptions {
-            total_ram_bytes: (caps.total_ram_bytes > 0).then_some(caps.total_ram_bytes),
-            usable_bytes_override: (caps.memory_limit_bytes > 0).then_some(caps.memory_limit_bytes),
-            usable_bytes_explicit: caps.memory_limit_source == "env",
-            requested_context: Some(u64::try_from(engine.context_limit()).unwrap_or(u64::MAX)),
-            block_drafter_weight_bytes: engine.block_drafter_resident_bytes(),
-            sparse_prefill: memory_plan::sparse_prefill_enabled(),
-            wired_limit_bytes: None,
-        },
-    );
-    update(status, |s| s.memory_plan = Some(plan.clone()));
     let mut serving = Serving::new(&engine, config, status);
     if bank.enabled {
         serving.bank = Some(bank.bank(
@@ -961,6 +1014,50 @@ fn run(
         serving.step();
     }
     update(status, |s| s.state = EngineState::Stopped);
+}
+
+/// Solve the startup memory plan the way Python's server does: the fit plan
+/// shapes the default serving window (the model's own maximum when it fits),
+/// then the final plan is solved against the resolved window, which carries
+/// the overcommit and machine-bound verdicts.
+fn startup_plan(
+    pack: &std::path::Path,
+    engine: &Engine,
+    caps: &memory::MemoryCaps,
+    allow_swap: bool,
+    memory_budget_bytes: Option<u64>,
+) -> (memory_plan::MemoryPlan, memory_plan::MemoryPlan, usize) {
+    let options = memory_plan::PackPlanOptions {
+        total_ram_bytes: (caps.total_ram_bytes > 0).then_some(caps.total_ram_bytes),
+        memory_budget_bytes,
+        usable_bytes_override: (caps.memory_limit_bytes > 0).then_some(caps.memory_limit_bytes),
+        usable_bytes_explicit: caps.memory_limit_source == "env",
+        requested_context: None,
+        block_drafter_weight_bytes: engine.block_drafter_resident_bytes(),
+        sparse_prefill: memory_plan::sparse_prefill_enabled(),
+        wired_limit_bytes: None,
+    };
+    let fit = memory_plan::plan_pack(pack, &options);
+    let machine_fit = memory_plan::machine_fit_for_default_window(&fit);
+    let explicit = engine.context_explicit();
+    let context_window = crate::select_context_limit(
+        engine.model_max_context(),
+        explicit.then(|| engine.context_limit()),
+        if allow_swap { None } else { machine_fit },
+    );
+    let requested_context = memory_plan::final_requested_context(
+        u64::try_from(context_window).unwrap_or(u64::MAX),
+        explicit,
+        allow_swap,
+    );
+    let plan = memory_plan::plan_pack(
+        pack,
+        &memory_plan::PackPlanOptions {
+            requested_context,
+            ..options
+        },
+    );
+    (fit, plan, context_window)
 }
 
 /// Load the pack with `config`'s drafters, inside the `engine.load` span.
