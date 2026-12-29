@@ -157,149 +157,179 @@ python3 rust/tools/parity/production_oracle.py --rust-only \
 
 ## 3. Live ablations
 
-The focused arms ran under `/tmp/mtplx-heavy.lock` against production Python and
-a Rust snapshot; raw records are `/tmp/answer-parity-{block,ar,followup}/result.json`
-and the reusable baseline is `production-oracle-expected.json`. Binary
-provenance matters for reading the tables:
+All recorded arms ran under `/tmp/mtplx-heavy.lock` against production Python
+and a Rust snapshot. Raw records are
+`/tmp/answer-parity-{block,ar,followup,gdn,python}/result.json`; the trimmed
+evidence artifact is [`answer-parity-20261229.json`](answer-parity-20261229.json)
+(five runs, 61 arm entries including one duplicate). Binary provenance:
 
 | label | binary | built | contains |
 | --- | --- | --- | --- |
-| `1219` | `/tmp/mtplx-rs-answer-parity-1219` | 12:19:01 | wide prefill/V3, draft policy, GDN fused step not yet |
+| `1219` | `/tmp/mtplx-rs-answer-parity-1219` | 12:19:01 | wide prefill/V3, draft policy; pre-final `moe.rs`; no fused one-row GDN step |
 | `gdn` | `/tmp/mtplx-rs-answer-parity-gdn` (`a881a50f…`) | 12:48:14 | + fused one-row GDN step and the final `moe.rs` edit (12:21:33) |
 
-The block and AR probes (12:25–12:42) ran `1219`. The block probe's binary was
-built two minutes **before** the final `moe.rs` edit at 12:21:33, so its
-`rs_block_fused_off` arm must not be read as validating the final shared-expert
-switch; the queued `gdn` probe re-runs `rs_turbo_block` on the current binary
-and a follow-up re-runs `rs_block_fused_off`, `py_block_fold_off` and the
-routed-tile arms.
+The block, AR and follow-up runs (12:25–12:42) used `1219`. The current-binary
+`gdn` probe (13:21) ran 12 unique arms, and the Python follow-up
+(13:23–13:25) ran five.
 
-### 3.1 Block: autumn and the long prompt
+### 3.1 Block: short prompts match on the current binary; the long prompt
 
-On the block branch (`1219`, 12:25) the port matched production Python exactly
-on the three short prompts:
+**Confirmed on `gdn` (13:21).** `rs_turbo_block` equals Python production on
+ocean (21 tokens), arithmetic (`391`) and autumn (45 tokens, the full string);
+the long prompt still differs:
 
-| prompt | Python production (`mtp` → block drafter) | Rust turbo block |
+| prompt | Python production (`mtp` → block drafter) | Rust `gdn` turbo block |
 | --- | --- | --- |
-| ocean (30 tokens) | 21 tokens: "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than language." | identical |
+| ocean (30 tokens) | 21: "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than language." | identical |
 | arithmetic | "391" | "391" |
-| autumn (35 tokens) | 45 tokens: "As days shorten and temperatures drop in autumn, chlorophyll production in leaves slows and stops, revealing the underlying yellow and orange carotenoid pigments while also allowing red anthocyanins to form from trapped sugars." | identical full string |
-| long (3,523 tokens) | 24 tokens: "The ocean is deep and old.\n\nAnd I hear you saying it — over and over — like a wave that won" | "The repetition of \"The ocean is deep and old\" creates a hypnotic, rhythmic effect—like waves crashing endlessly" |
+| autumn (35 tokens) | 45: "As days shorten and temperatures drop in autumn, chlorophyll production in leaves slows and stops, revealing the underlying yellow and orange carotenoid pigments while also allowing red anthocyanins to form from trapped sugars." | identical full string |
+| long (3,523 tokens) | 24: "The ocean is deep and old.\n\nAnd I hear you saying it — over and over — like a wave that won" | "The repetition of \"The ocean is deep and old\" creates a hypnotic, rhythmic effect—like waves crashing endlessly" |
 
-`rs_block_all` (`MTPLX_RS_BLOCK_PREFILL_ALL=1`) keeps the long answer but
-breaks ocean (31 tokens, "…tides…") and autumn (48 tokens, length), so the
-prepared `prompt_tokens >= 32` whole-prompt patch is **not applied**: the
-prompt-minus-last split matches production on the short prompts.
-`py_block_chunk34` (Python forced to 34 + 1 prefill) changes autumn to a
-43-token answer, so the split geometry is load-bearing and the current split
-is the one that matches.
+The `1219` block run matched the same three short prompts. The `gdn` arms add:
 
-**Autumn mechanism.** Python's `_fuse_gate_up_sanitize` fuses the *shared*
-expert's gate and up into one 1,024-row affine projection; the port previously
-ran two 512-row projections. MLX 0.32.2's affine `quantized_matmul` moves with
-N for 33..511 rows and agrees at 32 and ≥1,025 rows, so the 30-token ocean
-matched while the 34/35-row autumn prefill differed. `SparseMoe::load` now
-builds the merged 1,024-row shared projection with the 256-row router separate
-(§1, `fused_shared_gate_up_matches_pythons_width_boundaries` and the
-production fixture). The 12:25 `rs_block_fused_off` arm changed ocean
-(21 → 36 tokens) but not autumn; because it predates the final `moe.rs` edit,
-the current-binary re-run is recorded in §3.3.
+| arm | result |
+| --- | --- |
+| `rs_block_fused_off` (`MTPLX_FUSED_GATE_UP=0`) | ocean 36 tokens ("…tides, pulling the moon's gravity…"), **autumn identical 45**, long unchanged |
+| `rs_block_fold_on` (`MTPLX_PREFILL_MOE_FUSED_OUT_H32=1`) | all four prompts identical to `rs_turbo_block` — the fold is bit-inert, including at 3,523 rows |
+| `rs_block_gdn_wide_on` (`MTPLX_QWEN4_GDN_WIDE=1`) | long unchanged |
+| `rs_block_trace` (`MTPLX_TRACE=info`) | `[gdn-chunked-wy-nax] on for ('mlx.core.bfloat16', 'mlx.core.float32', 'mlx.core.bfloat16', 16, 128, 32, 128, True): first 128 rows within 1.2e-03 RMS (outputs) and 3.5e-04 (state) of the stock kernel`; no fallback message, long unchanged |
 
-**Long prompt attribution.** Python production, Rust turbo and the lane arms
-on the same 3,523-token prompt (recorded 12:35–12:41):
+`rs_block_all` (`MTPLX_RS_BLOCK_PREFILL_ALL=1`) keeps long but breaks ocean
+(31 tokens, "…tides…") and autumn (48 tokens, length), so the prepared
+`prompt_tokens >= 32` whole-prompt patch is **not applied**.
+`py_block_chunk34` (Python forced to 34 + 1 prefill) changes autumn to 43
+tokens, so the split geometry is load-bearing and the current split is the one
+that matches.
 
-| arm | long answer, or effect |
+**Autumn and the shared-expert layout.** `SparseMoe::load` now builds Python's
+layout — router separate, shared gate+up fused into one 1,024-row projection
+(§1), pinned by `fused_shared_gate_up_matches_pythons_width_boundaries` and the
+production fixture. On the served path the `gdn` `rs_block_fused_off` arm moves
+ocean (21 → 36) but leaves autumn identical, so the served autumn answer is
+insensitive to that switch. The earlier attribution of the autumn fix to the
+shared projection alone is therefore not supported by the arm; the batch's
+other changed prefill lanes (wide HC read, QSA V3/token ordering) may also
+contribute. What is confirmed is that the current binary matches production on
+all three short prompts and that the short block path is unaffected by the
+fused GDN step (the block one-row finish suspends it).
+
+**Long prompt (3,523 tokens).** Production's first generated text is "And"
+after "The ocean is deep and old.\n\n"; Rust generates "The repetition…".
+Attribution (`1219` unless marked `gdn`):
+
+| arm | long answer / effect |
 | --- | --- |
 | Python production | "The ocean is deep and old.\n\nAnd I hear you saying it — over and over — like a wave that won" |
-| Python `MTPLX_FUSED_GATE_UP=0` | "The repetition … creates a hypnotic, rhythmic effect—like waves crashing endlessly" (Rust's current string) |
+| Python `MTPLX_FUSED_GATE_UP=0` | moves to Rust's "The repetition … creates a hypnotic, rhythmic effect—like waves crashing endlessly" |
+| Python `MTPLX_PREFILL_MOE_FUSED_OUT_H32=0` (`gdn`, `py_block_fold_off`) | production baseline — **fold inert on long** |
+| Python `MTPLX_QWEN4_PREFILL_MOE_GATEUP_TILES=0` (`gdn`) | production baseline — **inert** (lut4 always takes the tile path) |
+| Python `MTPLX_QWEN4_PREFILL_MOE_DOWN_TILES=0` (`gdn`) | production baseline — **inert** (same reason) |
 | Python `MTPLX_QWEN4_PREFILL_WIDE_CHUNK=0` | "The repetition … reads like a mantra, a wave crashing against the shore…" |
 | Python `MTPLX_GDN_WIDE_RECURRENCE=0` (disables chunked-WY NAX and wide) | "The repetition … creates a hypnotic, almost rhythmic effect…" (same branch, not an exact match) |
 | Python `MTPLX_HC_PREFILL_NAX=0` | "…And yet here you are, saying it — as if repetition could make the words…" |
 | Python `MTPLX_QSA_GATHER=0` | "…And I hear you — you're trying to tell me something. Maybe it's…" |
 | Python `MTPLX_V3_QSA_INDEX=0`, `MTPLX_QWEN4_GDN_PREFILL_PREWORK=0`+`GATED_NORM=0`, `MTPLX_QWEN4_PREFILL_DQ_GEMM=0`, `MTPLX_QWEN4_DEFERRED_COMBINE=0` | inert (production answer) |
-| Rust turbo block | "The repetition … creates a hypnotic, rhythmic effect—like waves crashing endlessly" |
+| Rust turbo block (`gdn`) | "The repetition … creates a hypnotic, rhythmic effect—like waves crashing endlessly" |
 | Rust `MTPLX_FUSED_GATE_UP=0`, `MTPLX_V3_QSA_INDEX=0`, `MTPLX_QWEN4_GDN_PREFILL_PREWORK=0`, `MTPLX_QWEN4_PREFILL_DQ_GEMM=0`, `MTPLX_RS_QSA_ROWS_ATTEND=0`, `MTPLX_QWEN4_GDN_WY_NAX=0` | inert |
+| Rust `MTPLX_PREFILL_MOE_FUSED_OUT_H32=1` (`gdn`) | inert on all four prompts |
 | Rust `MTPLX_HC_PREFILL_NAX=0` | "The ocean is deep and old.\n\nI see what you've done there — that repetition has a kind of hypnotic…" |
 | Rust base 2,048 chunk (`MTPLX_QWEN4_PREFILL_WIDE_CHUNK=0`) | "The ocean is deep and old,\nand yet it holds no single story—\nit holds them all.…" |
 
 What the arms establish:
 
+- Fold is ruled out in both engines (`py_block_fold_off` returns production's
+  answer; `rs_block_fold_on` is inert on all four prompts), and the Python
+  gate/up/down tile switches are inert because `gate_up_enabled` /
+  `down_enabled` return true unconditionally for `mode="lut4_lm"`. The fold
+  default flip would not fix long.
 - Wide prefill is engaged in Rust and is production's geometry; the 2,048-row
   split lands on another branch. V3, GDN prework/gated-norm, DQ-GEMM and
   deferred combine are inert on the long prompt in both engines.
+- The port's WY-NAX warm-up passes and the lane is on, with no fallback; the
+  wide recurrence lane on is inert. The long difference is therefore not a
+  WY-NAX check failure.
 - Python's `MTPLX_FUSED_GATE_UP=0` changes the *whole routed MoE prefill path*
   (`SwitchGLU`), not just the shared projection. At 3,523 rows the shared
-  projection is bit-equal (fixture ≥1,025 rows) and the port's pairing/fold are
-  documented bit-inert; Rust's fused-off arm on `1219` is inert. So the long
-  divergence is in Python's fused routed long-prefill path or its tile/fold
-  geometry, not in the shared expert and not in the shared-fusion fix.
-- The port's WY-NAX lane is inert on this prompt even though the warm-up test
-  passes and Python logs the lane on. Rust's `rs_block_trace` arm
-  (`MTPLX_TRACE=info`) logs the load-time verdict, and `rs_block_gdn_wide_on`
-  tests the wide recurrence lane; both are queued on the `gdn` binary.
-- HC prefill NAX moves both engines (Rust off starts with the production prefix
-  "The ocean is deep and old.\n\n"), so its numerics are a live contributor,
-  but it is not the sole difference.
-
-Still queued when this was written (13:05 CST): the 11-arm Rust probe on
-`gdn` (`rs_turbo_block`, `rs_block_fold_on`,
-`rs_block_gdn_wide_on`, `rs_block_trace`, and the AR arms in §3.2). The Python
-follow-up (`py_block_fold_off`, `py_block_gateup_tiles_off`,
-`py_block_down_tiles_off`, `rs_block_fused_off` on `gdn`) was queued behind it.
+  projection is bit-equal (fixture ≥1,025 rows), the fold and tile switches are
+  ruled out, and Rust's fused-off arm is inert. The project README already
+  records the responsible unresolved gap: Python's fused lane changes numbers
+  while the port's pairing changes none (`results/fused-gate-20261224-attributed.json`,
+  "mechanism not yet identified"; candidates are tile scheduling for a
+  1,024-row buffer versus two 512-row launches and rounding order in the
+  vendored `PAIR` epilogue). This is a pre-existing routed-pairing gap exposed
+  at long prefill, not something the shared-fusion fix addresses.
+- HC prefill NAX and QSA gather move both engines' long answers, so their bits
+  (Rust's wide HC read and rows-gather) are additional contributors to isolate
+  once the routed-pairing gap is closed.
 
 ### 3.2 Target-only AR
 
-Production AR (`py_turbo_ar`): 32 tokens, "The ocean stretches beyond the
+Production AR (`py_turbo_ar`): ocean 32 tokens, "The ocean stretches beyond the
 horizon in shifting shades of blue, its surface alive with light and motion
-while depths unexplored keep silent secrets". Rust AR: 48 tokens (length),
-"The ocean stretches beyond the edge of sight, its surface shifting between
-molten gold at dusk and hammered steel before a storm, concealing depths so…".
-Autumn AR also differs (Python 43 tokens, Rust 48).
+while depths unexplored keep silent secrets"; autumn 43 tokens, "…slows and
+eventually stops, …". Rust AR on `gdn`: ocean 39 tokens (stop), "The ocean
+breathes in slow, salt-heavy tides, its vast darkness cradling creatures older
+than memory, pulsing with a rhythm that makes the land feel like a temporary
+thing."; autumn 45 tokens, "…slows and stops, …". The fused GDN step moved Rust
+off the previous 48-token "edge of sight" answer, but AR parity is not
+achieved.
 
-All arms below ran `1219` at 12:29–12:35 (ocean unless noted):
+Earlier (`1219`) AR arms, ocean unless noted:
 
 | arm | ocean answer / effect |
 | --- | --- |
 | Python `MTPLX_COMPILED_GDN=0` + `MTPLX_QWEN4EXP_COMPILE=0` | inert: "…beyond the horizon…" |
-| Python `MTPLX_FUSED_HC_V3=0` | 23 tokens: "The ocean breathes in slow, salt-heavy tides, swallowing the light of a thousand drowned suns." |
-| Python compiled off + `MTPLX_FUSED_HC_V3=0` | 43 tokens: "The ocean stretches beyond the reach of the eye…" |
-| Python `MTPLX_FUSED_GDN_INPROJ=0` | 23 tokens: "The ocean stretches beyond the edge of every map we've drawn…" |
+| Python `MTPLX_FUSED_HC_V3=0` | 23: "The ocean breathes in slow, salt-heavy tides, swallowing the light of a thousand drowned suns." |
+| Python compiled off + `MTPLX_FUSED_HC_V3=0` | 43: "The ocean stretches beyond the reach of the eye…" |
+| Python `MTPLX_FUSED_GDN_INPROJ=0` | 23: "The ocean stretches beyond the edge of every map we've drawn…" |
 | Python `MTPLX_FUSED_GDN_CONVNORM=0` | inert: "…beyond the horizon…" |
-| Python `MTPLX_FUSED_GDN_STEP=0` | 23 tokens: "The ocean breathes in slow, salt-heavy tides, swallowing the light of a thousand drowned suns." |
-| Python all fused GDN off (`INPROJ`+`CONVNORM`+`STEP`) | 48 tokens: "The ocean stretches beyond the edge of sight, its surface shifting between hammered silver and bruised indigo…" |
-| Python `MTPLX_QWEN4_MOE_COALESCED=0` | 28 tokens: "…beyond the reach of any map drawn from memory…" |
-| Python `MTPLX_PLE_FAST_DECODE=0` | 23 tokens: "…beyond the edge of every map we've drawn…" |
+| Python `MTPLX_FUSED_GDN_STEP=0` | 23: "The ocean breathes in slow, salt-heavy tides, swallowing the light of a thousand drowned suns." |
+| Python all fused GDN off (`INPROJ`+`CONVNORM`+`STEP`) | 48: "The ocean stretches beyond the edge of sight, its surface shifting between hammered silver and bruised indigo…" |
+| Python `MTPLX_QWEN4_MOE_COALESCED=0` | 28: "…beyond the reach of any map drawn from memory…" |
+| Python `MTPLX_PLE_FAST_DECODE=0` | 23: "…beyond the edge of every map we've drawn…" |
 | Python `MTPLX_QWEN4_HC_VERIFY_READ=0`, `MTPLX_QWEN4_OPDIET=0` | inert: "…beyond the horizon…" |
-| Python `MTPLX_QSA_DENSE_VERIFY_FUSED=0` | 23 tokens: "…beyond the edge of every map ever drawn…" |
-| Python `MTPLX_PLE_FAST_DECODE=0` + `QPRODUCT=0` + `ROW_STABLE_QPRODUCT=0` + `HC_VERIFY_READ=0` + `RELAXED_DRAFT_TIES=0` + `QSA_DENSE_VERIFY_FUSED=0` + `MOE_COALESCED=0` + `GQA_PACKED_SDPA=0` | 21 tokens: "The ocean breathes in slow, salt-heavy rhythms…" |
-| Rust `MTPLX_QWEN4_MOE_COALESCED=0` | 35 tokens: "…tides, pulling the moon's gravity…" |
-| Rust `MTPLX_PLE_FAST_DECODE=0`, `MTPLX_RS_FREE_QPRODUCT=0`, `MTPLX_QWEN4_HC_VERIFY_READ=0`, `MTPLX_FUSED_GDN_STEP=0` | inert on 48-token Rust answer |
-| Rust `MTPLX_RS_QSA_DENSE_VERIFY=0` | 29 tokens: "…tides, swallowing the light of a thousand sunsets…" |
-| Rust all-lanes-off set (QPRODUCT, QSA_ROWS_ATTEND, QSA_DENSE_VERIFY, HC_VERIFY_READ, PLE_FAST_DECODE, MOE_COALESCED, PLE_PRODUCTION = 0) | 36 tokens: "…tides, pulling the moon's gravity…" |
+| Python `MTPLX_QSA_DENSE_VERIFY_FUSED=0` | 23: "…beyond the edge of every map ever drawn…" |
+| Python `MTPLX_PREFILL_MOE_FUSED_OUT_H32=0` (`py_ar_fold_off`, `gdn`) | production baseline — fold inert for AR |
+| Rust `MTPLX_QWEN4_MOE_COALESCED=0` | 35: "…tides, pulling the moon's gravity…" |
+| Rust `MTPLX_PLE_FAST_DECODE=0`, `MTPLX_RS_FREE_QPRODUCT=0`, `MTPLX_QWEN4_HC_VERIFY_READ=0`, `MTPLX_FUSED_GDN_STEP=0` (`1219`) | inert on the 48-token answer |
+| Rust `MTPLX_RS_QSA_DENSE_VERIFY=0` | 29: "…tides, swallowing the light of a thousand sunsets…" |
+| Rust all-lanes-off set (QPRODUCT, QSA_ROWS_ATTEND, QSA_DENSE_VERIFY, HC_VERIFY_READ, PLE_FAST_DECODE, MOE_COALESCED, PLE_PRODUCTION = 0) | 36: "…tides, pulling the moon's gravity…" |
+
+`gdn`-binary AR arms and the Python follow-up:
+
+| arm | result |
+| --- | --- |
+| Rust `rs_turbo_ar` (`gdn`) | ocean 39 "The ocean breathes in slow, salt-heavy tides, its vast darkness cradling creatures older than memory…"; autumn 45 "…slows and stops…" |
+| Rust `rs_ar_gdn_step_off` (`gdn`, `MTPLX_FUSED_GDN_STEP=0`) | ocean 48 "edge of sight…" — the fused step is what moved the answer |
+| Rust `rs_ar_ple_prod_off` (`gdn`, `MTPLX_RS_PLE_PRODUCTION=0`) | ocean 21: "The ocean breathes in slow, salt-heavy rhythms…" — PLE production is a mover |
+| Rust `rs_ar_gdn_glue_off`, `rs_ar_attn_glue_off` (`gdn`) | identical to turbo (39) — inert |
+| Rust `rs_ar_fold_on`, `rs_ar_fold_on_step_off` (`gdn`) | 39 / 48 — fold inert for AR |
+| Python `py_ar_qkv_fused_off` (`gdn`, `MTPLX_FUSED_QSA_QKV=0`) | ocean 23: "The ocean stretches beyond the edge of every map ever drawn, its depths keeping secrets older than the continents above." — **fused QSA QKV is a Python AR mover** |
+| Python `py_ar_fold_off` (`gdn`, `MTPLX_PREFILL_MOE_FUSED_OUT_H32=0`) | ocean 32 "…horizon…", autumn 43 — fold inert for AR |
 
 Attribution:
 
-- Compiled GDN, opdiet and HC verify read are inert; V3 off moves Python to
-  "tides", so the V3 QSA read is a Python AR mover but not the only one.
-- The **fused one-row GDN step** (`MTPLX_FUSED_GDN_STEP`) is the clearest
-  production AR-specific lane: switching it off alone moves Python to the
-  23-token "breathes … drowned suns" answer, and switching all three fused GDN
-  lanes off moves Python to the same "edge of sight" 48-token branch as Rust.
-  The port's old one-row `GdnStep` is documented as stock-exact
-  (`gdn_rows_fused` semantics), whereas production at S=1 runs the different,
-  non-bit-exact `gdn_step_fused` kernel. That kernel is now ported
-  (`gdn_step_fused.rs`, §1 of the batch notes) and served at S=1/B=1 with a
-  live state and no capture. The AR arms above ran `1219`, before that port;
-  the `gdn` probe re-runs `rs_ar_gdn_step_off`, `rs_ar_fold_on` and the glue
-  arms, and the served AR answer is the acceptance test.
-- The fused GDN sub-lanes in Python are not equivalent to the port's switches:
-  Python `FUSED_GDN_STEP=0` moves to "breathes", `INPROJ=0` to "edge of every
-  map", `CONVNORM=0` is inert. The port currently has the fused step; the
-  in-proj and conv-norm fused lanes remain unported and are the other AR
-  candidates if the fused step alone does not close the gap.
-- Rust's `MTPLX_FUSED_GDN_STEP` switch is wired (inert before the port); on the
-  `gdn` binary it may move the answer and is the direct counterpart of
-  Python's arm.
+- The fused one-row GDN step (`MTPLX_FUSED_GDN_STEP`) is active and necessary:
+  switching it off returns the 48-token "edge of sight" answer; on `gdn` it
+  moves AR to the "breathes … tides" branch. It does not reach Python's
+  "horizon".
+- Compiled GDN, opdiet, HC verify read and fold are inert. The fused GDN
+  sub-lanes are not equivalent to the port's switches: Python `INPROJ=0` moves
+  to "edge of every map", `CONVNORM=0` is inert. The port does not implement
+  the fused in-proj or conv-norm lanes; its GDN input projection runs as four
+  separate calls on multi-row prefill (AR's 29/33-row prefill) and only uses
+  the joined projection for one-row calls, whereas Python's production
+  `_FusedGDNInProj` runs one joined projection for every row. That is the
+  leading unported AR lane.
+- A second unported lane was exposed by the Python follow-up: fused QSA QKV
+  (`MTPLX_FUSED_QSA_QKV=0` moves Python to 23 tokens "edge of every map ever
+  drawn"). Rust's attention glue-off arm is inert, so the port's attention glue
+  does not reproduce Python's fused-QKV bits.
+- PLE production is a Rust mover (`rs_ar_ple_prod_off` → 21 tokens); Python's
+  `PLE_FAST_DECODE=0` also moves Python. The grouped-MoE coalesced table and
+  QSA dense verify remain movers in both engines, and the context-dependent
+  grouped-MoE shared-gate table (`moe_grouped_verify._tables_for_context`, the
+  single `0xc0db` bf16 pattern difference) is still unported.
 
 ## 4. Static AR assessment (retained)
 
@@ -313,27 +343,30 @@ sigmoid on eager QSA/PLE layers under `attention_phase("ar_decode")`; the two
 bf16 tables differ at exactly one input pattern (`0xc0db`). The Rust
 `GroupedMoe` passes the fused table for every layer; `rs_ar_moe_off` and the
 `gdn` glue arms test whether that contributes. Python's compiled GDN off is
-inert for "horizon", so compiled GDN is not the AR cause; the fused GDN step
-is the leading candidate.
+inert for "horizon", so compiled GDN is not the AR cause; the fused GDN step is
+ported and active, and the fused GDN in-proj plus fused QSA QKV are the leading
+unported AR lanes.
 
 ## 5. Open / residual
 
-- **Autumn / shared fusion:** the 12:25 block probe matched production on
-  ocean, arithmetic and autumn using `1219`; the current `gdn` binary and the
-  `rs_block_fused_off` re-run confirm the final `moe.rs` gating and regression.
-  The `>= 32` whole-prompt patch remains unapplied because `rs_block_all`
-  breaks the short prompts; `py_block_chunk34` confirms the split is
-  production geometry there.
-- **Long prompt:** narrowed to Python's fused routed prefill path / tile and
-  fold geometry (plus HC prefill NAX numerics and the queued WY-NAX verdict);
-  the shared-expert fix is not the long cause. Pending `gdn` arms:
-  `rs_block_fold_on`, `rs_block_gdn_wide_on`, `rs_block_trace`;
-  pending Python follow-up: `py_block_fold_off`, `py_block_gateup_tiles_off`,
-  `py_block_down_tiles_off`, `rs_block_fused_off`.
-- **AR:** fused one-row GDN step ported and served at S=1/B=1 (binary `gdn`);
-  qproduct, HC glue and the fused in-proj/conv-norm sub-lanes are the
-  remaining candidates if AR still diverges. The context-dependent grouped-MoE
-  gate table is unported.
+- **Autumn / short block:** current `gdn` binary matches production on ocean
+  (21), arithmetic (`391`) and autumn (45 exact). `rs_block_fused_off` moves
+  ocean only and leaves autumn identical; the shared-fusion layout is
+  production's layout and is unit-pinned, but the served autumn answer is not
+  sensitive to that switch, so the exact contribution of the shared projection
+  versus other batch prefill lanes is not isolated. The `>= 32` whole-prompt
+  patch stays unapplied (`rs_block_all` breaks ocean/autumn; `py_block_chunk34`
+  confirms the split is production geometry).
+- **Long prompt:** fold, fold-off, tile switches and WY-NAX fallback are ruled
+  out; the remaining gap is Python's fused routed gate/up (paired) arithmetic
+  vs the port's bit-inert pairing — the README's known unresolved `PAIR`
+  numerics — plus possible HC wide-read and rows-gather bit differences. No
+  default flip closes it.
+- **AR:** fused one-row GDN step is ported and active (moved ocean 48 → 39,
+  autumn 48 → 45) but parity remains open. Leading unported lanes: fused GDN
+  in-proj (`MTPLX_FUSED_GDN_INPROJ`), fused QSA QKV (`MTPLX_FUSED_QSA_QKV`),
+  fused GDN conv-norm; PLE production bits, MoE pairing/coalesced and the
+  context-dependent grouped-MoE gate table are also candidates.
 - Restored block lanes still use the prompt-minus-last split; Python's restored
   block prefill covers the whole restored suffix.
 - Prompts > 2,048 with the wide grant disabled and a final chunk of 1..31 rows

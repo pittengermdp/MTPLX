@@ -4642,24 +4642,28 @@ production-pack ignored digest tests passed, CLI production flags 6 passed, CLI
 Remaining: the port's identity digest uses its own byte convention (not live
 Python's `dc350fd786120c26`), and only the 4/8-bit affine layouts are served.
 
-**Shared-expert fusion and autumn parity.** The autumn divergence was traced to
-Python's `MTPLX_FUSED_GATE_UP=1` shared-expert layout: MLX's affine
-`quantized_matmul` is width-dependent for rows 33..512, so Python's fused
-1,024-row shared gate+up projection rounds differently from the port's two
-512-row projections. `SparseMoe::load` now fuses the shared gate/up into one
-1,024-row projection with the router kept separate, matching Python's
-`_FusedGateUpMLP` and width boundaries. On the 12:19 probe binary
-`/tmp/mtplx-rs-answer-parity-1219`, served Rust turbo matched Python exactly
-on ocean, arithmetic and the 35-token autumn prompt; `rs_block_all`
-(whole-prompt prefill) broke ocean/autumn, so the split is retained. That
-binary was built two minutes **before** the final `moe.rs` edit, so the
-current 12:48 binary (`a881a50f…`) regression run of `rs_turbo_block` and the
-`rs_block_fused_off` switch-gating arm are recorded in the answer-parity
-report. Fixture `fused-gateup-prefill-ref.json` and 14 `moe::tests` pin the
-width boundaries. The 3,523-token prompt was narrowed to Python's fused
-routed prefill path (not the shared expert or the port's bit-inert
-pairing/fold), and AR's leading candidate is the fused one-row GDN step now
-ported; both still await current-binary confirmation. See
+**Shared-expert fusion, autumn parity, and the long prompt.** Python's
+production layout fuses the shared gate/up into one 1,024-row affine
+projection and keeps the router separate; MLX's affine `quantized_matmul` is
+width-dependent for rows 33..511, so the fused projection rounds differently
+from the port's old two 512-row projections. `SparseMoe::load` now builds
+Python's layout (`join_shared_gate_up`; `shared_halves` for the grouped lane),
+pinned by `fused-gateup-prefill-ref.json` and 14 `moe::tests`. On the 12:48
+binary (`/tmp/mtplx-rs-answer-parity-gdn`, sha256 `a881a50f…`) served turbo
+matches production exactly on ocean (21), arithmetic (`391`) and the 35-token
+autumn prompt (45, the full string); the earlier 12:19 binary matched the same
+three. `rs_block_all` (whole-prompt prefill) breaks ocean/autumn, so the split
+is retained. On the 12:48 binary `MTPLX_FUSED_GATE_UP=0` moves ocean
+(21 → 36) but leaves autumn identical, so the served autumn answer is not
+sensitive to that switch alone; the shared layout is production's layout, but
+the exact contribution of the shared projection versus the batch's other
+prefill lanes is not isolated. For the 3,523-token prompt the fold is inert in
+both engines (`rs_block_fold_on`, `py_block_fold_off`), Python's gate/up/down
+tile switches are inert for `lut4_lm`, WY-NAX is on without fallback
+(`rs_block_trace`), and the remaining gap is Python's fused routed gate/up
+(paired) numerics against the port's bit-inert pairing — the README's known
+unresolved `PAIR` numerics (`results/fused-gate-20261224-attributed.json`),
+plus possible HC wide-read and rows-gather bit differences. See
 `results/answer-parity-20261229.md` for per-arm results and binary provenance.
 
 **Long-context wide prefill and V3 QSA.** Production's wide-prefill policy is
@@ -4695,12 +4699,23 @@ S=4, B=2, HC v3 on). The lane is off by default; no full-pack served benchmark
 has been recorded, so it remains opt-in rather than a production default.
 Tests: 6 compiled-GDN tests passed, 2 ignored real-pack tests.
 
-**Fused one-row GDN decode.** Python's `gdn_step_fused` one-row decode kernel
-is ported (`gdn_step_fused.rs` + `gdn_step_fused/step.metal`) and served at
-S=1/B=1 when a state exists and capture is off, matching Python's production
-AR lane. `gdn_step_fused` fixture/test passes and the existing GDN tests (16)
-pass. This is a candidate for the remaining AR continuation divergence; the
-served AR attribution is still being recorded.
+**Fused one-row GDN decode and AR.** Python's `gdn_step_fused` one-row decode
+kernel is ported (`gdn_step_fused.rs` + `gdn_step_fused/step.metal`) and
+served at S=1/B=1 when a state exists and capture is off; the block one-row
+finish suspends it (`GdnStepFusedSuspend`) so short block prefill keeps the
+stock-exact bits. `gdn_step_fused` fixture/test passes and the existing GDN
+tests (16) pass. On the 12:48 binary the lane moved target-only AR from the
+48-token "edge of sight" answer to a 39-token "breathes … tides … darkness"
+answer (`rs_ar_gdn_step_off` restores "edge of sight"), but AR still does not
+reach Python's 32-token "horizon" (autumn 45 against Python's 43). Fold is
+inert for AR too (`py_ar_fold_off` keeps "horizon"; `rs_ar_fold_on` equals
+turbo), and GDN/attention glue-off are inert. The leading unported AR lanes
+are Python's fused GDN input projection (`MTPLX_FUSED_GDN_INPROJ`; Python
+`INPROJ=0` moves to "edge of every map"), fused QSA QKV (`MTPLX_FUSED_QSA_QKV`;
+Python `=0` moves to 23 tokens "edge of every map ever drawn"), and fused GDN
+conv-norm; PLE production bits (`rs_ar_ple_prod_off` moves Rust to 21 tokens),
+MoE pairing/coalesced and the context-dependent grouped-MoE gate table are
+additional candidates. Porting the GDN in-proj is the next step.
 
 **Session-bank SSD migration.** `mtplx-bank/src/python` reads and validates
 Python's `manifest.sqlite` + `payload.json` + blobs format 3, converts Qwen4
@@ -4742,13 +4757,16 @@ with the same 9 pre-existing MLX `utils.h` Metal-source failures (15 ignored).
 The shared release binary builds from this tree.
 
 **Still open / residual.** 262,144-token served validation; full V3 QSA kernel
-port and wide-request bank/restore grid; long-prompt parity (attributed to
-Python's fused routed prefill/tile-fold geometry and HC prefill NAX, with the
-WY-NAX verdict pending) and AR parity (fused one-row GDN step ported and
-served; fused in-proj/conv-norm sub-lanes and the context-dependent grouped
-MoE gate table remain unported); current-binary confirmation of the autumn
-shared-fusion result; opt-in compiled GDN and native replay full-pack
-performance; AIME process isolation; session-bank route wiring and
-windowed-head/ring support; admission's guard progress callback and some bank
-reclamation moves; draft-head cross-language identity; and the non-default
-specialized lanes (S-Mode, paged-KV, MTP cohorts, non-serial batching).
+port and wide-request bank/restore grid; long-prompt parity (remaining gap is
+Python's fused routed gate/up `PAIR` numerics, plus possible HC wide-read and
+rows-gather bits; fold, tile switches and WY-NAX fallback are ruled out) and AR
+parity (fused one-row GDN step active and necessary but not sufficient; fused
+GDN in-proj, fused QSA QKV, fused GDN conv-norm, PLE production bits, MoE
+pairing/coalesced and the context-dependent grouped-MoE gate table remain
+unported); the autumn shared-fusion attribution is not isolated from the other
+batch prefill lanes, though the current binary matches; opt-in compiled GDN
+and native replay full-pack performance; AIME process isolation; session-bank
+route wiring and windowed-head/ring support; admission's guard progress
+callback and some bank reclamation moves; draft-head cross-language identity;
+and the non-default specialized lanes (S-Mode, paged-KV, MTP cohorts,
+non-serial batching).
