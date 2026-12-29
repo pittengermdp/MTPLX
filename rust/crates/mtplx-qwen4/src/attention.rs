@@ -777,6 +777,7 @@ impl Attention {
                     let want = if int8.is_some() {
                         Want::Tokens
                     } else if !RowStable::active()
+                        && crate::fused::FreeRows::active()
                         && start + rows >= crate::qsa_rows::MIN_CONTEXT
                         && crate::qsa_rows::shape_serves(
                             self.heads,

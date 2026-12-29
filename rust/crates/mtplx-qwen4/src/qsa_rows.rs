@@ -41,9 +41,11 @@ const VALUE_SIMDGROUPS: i32 = 1;
 const MAX_GRID_TGS: i32 = 65535;
 
 /// The first context length at which a verify may take the lane: Python's
-/// rows-gather floor. Shorter contexts read few enough rows that the dense
-/// mask path is cheaper.
-pub(crate) const MIN_CONTEXT: i32 = 4096;
+/// production rows-gather floor (`MTPLX_QSA_GATHER_MIN_CONTEXT=2048` on this
+/// GPU). Shorter contexts read few enough rows that the dense mask path is
+/// cheaper. Only verify forwards take the lane: a prefill's short final chunk
+/// must stay on the dense path.
+pub(crate) const MIN_CONTEXT: i32 = 2048;
 
 /// The widest verify this lane serves.
 pub(crate) const MAX_ROWS: i32 = 32;
