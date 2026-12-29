@@ -1328,14 +1328,24 @@ impl<'a> Serving<'a> {
     fn bank_command(&mut self, command: BankCommand) -> BankWork {
         let last_lookup = self.last_lookup.clone();
         let live = self.running.len();
-        // A trim never evicts a conversation that is generating: its entries
+        // A trim never evicts a conversation that is in flight: its entries
         // are what its next turn restores from, and a lease's entry holds the
         // cache the request is writing (Python's `_in_flight_session_ids`).
+        // A waiting request that named its session is protected too; one
+        // that will infer its id has no outcome to protect yet.
         let protected: BTreeSet<String> = if matches!(&command, BankCommand::Trim { .. }) {
             self.running
                 .values()
                 .filter_map(|running| running.session.as_ref())
                 .map(|(_, outcome)| outcome.session_id.clone())
+                .chain(self.waiting.values().filter_map(|request| {
+                    request
+                        .session
+                        .as_ref()?
+                        .named
+                        .as_ref()
+                        .map(|(session, _)| session.clone())
+                }))
                 .filter(|session| !session.is_empty())
                 .collect()
         } else {

@@ -17,8 +17,8 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use mtplx_api::chat::{ChatMeta, Message};
 use mtplx_api::encode::{
-    Totals, chat_chunk, chat_completion, chat_final_chunk, chat_role_chunk, content_delta,
-    reasoning_delta, tool_call_arguments_delta, tool_call_start_delta,
+    Totals, chat_chunk, chat_completion, chat_error_chunk, chat_final_chunk, chat_role_chunk,
+    content_delta, reasoning_delta, tool_call_arguments_delta, tool_call_start_delta,
 };
 use mtplx_api::reasoning::{py_strip, strip_reasoning_from_content, strip_template_sentinels};
 use mtplx_api::request::{ChatParams, effort_error};
@@ -452,7 +452,10 @@ impl Writer for ChatWriter {
     }
 
     fn fail(&mut self, error: &ApiError, out: &mut Vec<SseFrame>) {
-        out.push(SseFrame::json(&error.body()));
+        out.push(SseFrame::json(&chat_error_chunk(
+            &self.meta,
+            &error.error_object(),
+        )));
         out.push(SseFrame::done());
     }
 }
@@ -592,7 +595,7 @@ impl Answer {
                         }
                     }
                     Step::Failed(message) => {
-                        let error = ApiError::server(message).with_kind("server_error");
+                        let error = crate::failure::engine_failure(&self.state, message);
                         writer.fail(&error, &mut out);
                         flush(&frames, &mut out).await;
                         return;
@@ -665,7 +668,7 @@ impl Answer {
                 Step::ToolBlock(_) => (Vec::new(), None),
                 Step::Finished(deltas, ended) => (deltas, Some(*ended)),
                 Step::Failed(message) => {
-                    return Err(ApiError::server(message).with_kind("server_error"));
+                    return Err(crate::failure::engine_failure(&self.state, message));
                 }
             };
             for delta in deltas {

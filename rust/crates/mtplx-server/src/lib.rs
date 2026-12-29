@@ -19,6 +19,7 @@ mod completions;
 mod dashboard;
 mod decode;
 mod docs;
+mod failure;
 mod gate;
 mod generate;
 mod guard;

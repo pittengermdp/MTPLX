@@ -2009,3 +2009,186 @@ async fn compute_mode_answers_like_python() {
     assert_eq!(capabilities["features"]["s_mode_toggle"], false);
     assert_eq!(capabilities["features"]["compute_mode_immutable"], true);
 }
+
+/// An engine allocation failure answers Python's structured 507 after a
+/// shed: a JSON 507 for a one-body request, a chunk-enveloped error frame
+/// plus `[DONE]` for an open stream, and the same contract on completions.
+/// Metal's live-buffer limit is a separate 507 that releases idle saved
+/// state first.
+#[tokio::test]
+async fn allocation_and_resource_count_failures_answer_507() {
+    const SESSION: &str = "shed-session";
+    let Some(pack) = pack() else {
+        eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+        return;
+    };
+    let tokenizer =
+        Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the pack's tokenizer loads"));
+    let backend = Arc::new(FakeBackend::banked(tokenizer, &pack));
+    let mut success = Script::new(Vec::new(), FinishReason::Stop);
+    success.session = Some(SessionOutcome {
+        session_id: SESSION.to_owned(),
+        session_source: "header.x-mtplx-session-id".to_owned(),
+        hit: false,
+        miss_reason: Some("new_session".to_owned()),
+        cached_tokens: 0,
+        new_prefill_tokens: 0,
+        source: "none".to_owned(),
+        restore_seconds: 0.0,
+        precision: None,
+    });
+    backend.fallback(success);
+    let state = AppState::with_banked_backend(
+        &pack,
+        Some("qwen4-shed".to_owned()),
+        Arc::clone(&backend) as Arc<dyn mtplx_server::Backend>,
+    )
+    .expect("the server state builds");
+    sandbox_fans(&state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let base = format!("http://{}", listener.local_addr().expect("an address"));
+    tokio::spawn(mtplx_server::serve(listener, state, std::future::pending()));
+    let client = reqwest::Client::new();
+    let chat = json!({
+        "model": "x",
+        "messages": [{"role": "user", "content": "Say hello."}],
+        "max_tokens": 8,
+        "temperature": 0,
+        "stream": false,
+    });
+
+    // Seed one saved conversation for the resource-count shed to release.
+    let (status, _) = post_json(
+        &client,
+        &format!("{base}/v1/chat/completions"),
+        &[("x-mtplx-session-id", SESSION)],
+        Some(&chat),
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    // A one-body allocation failure answers 507 with Python's message and
+    // records the shed.
+    backend.fallback(Script::failing("[metal::malloc] out of memory"));
+    let (status, body) = post_json(
+        &client,
+        &format!("{base}/v1/chat/completions"),
+        &[],
+        Some(&chat),
+    )
+    .await;
+    assert_eq!(status, 507);
+    assert_eq!(body["error"]["code"], "insufficient_memory");
+    assert_eq!(body["error"]["type"], "server_error");
+    let message = body["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with(
+            "insufficient memory: the request exceeded available GPU memory \
+             ([metal::malloc] out of memory)."
+        ),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("Reduce --context-window, close other apps, or try q8 KV quantization.")
+    );
+    let (_, snapshot) = get_json(&client, &format!("{base}/v1/mtplx/snapshot")).await;
+    let events = snapshot["memory_guard_events"]
+        .as_array()
+        .expect("guard events");
+    assert!(
+        events
+            .iter()
+            .any(|event| event["action"] == "allocation_failure_shed"),
+        "{events:?}"
+    );
+
+    // An open chat stream answers HTTP 200 with the error in a chunk
+    // envelope and a final `[DONE]`.
+    let request = json!({
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "body": {
+            "model": "x",
+            "messages": [{"role": "user", "content": "Say hello."}],
+            "max_tokens": 8,
+            "temperature": 0,
+            "stream": true,
+        },
+    });
+    let answer = send(&client, &base, &request, None).await;
+    assert_eq!(answer.status, 200);
+    assert!(answer.content_type.starts_with("text/event-stream"));
+    let frames = answer.frames.expect("SSE frames");
+    let error = frames
+        .iter()
+        .find(|frame| frame["data"]["error"].is_object())
+        .expect("an error frame");
+    assert_eq!(error["data"]["object"], "chat.completion.chunk");
+    assert_eq!(error["data"]["choices"][0]["delta"], json!({}));
+    assert_eq!(error["data"]["choices"][0]["finish_reason"], "error");
+    assert_eq!(error["data"]["error"]["code"], "insufficient_memory");
+    assert_eq!(error["data"]["error"]["type"], "server_error");
+    assert!(
+        error["data"]["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("insufficient memory:")
+    );
+    assert_eq!(frames.last().expect("a last frame")["data"], "[DONE]");
+
+    // The completions stream keeps its own `text_completion` envelope.
+    let request = json!({
+        "method": "POST",
+        "path": "/v1/completions",
+        "body": {"model": "x", "prompt": "Hello.", "max_tokens": 4, "stream": true},
+    });
+    let answer = send(&client, &base, &request, None).await;
+    assert_eq!(answer.status, 200);
+    let frames = answer.frames.expect("SSE frames");
+    let error = frames
+        .iter()
+        .find(|frame| frame["data"]["error"].is_object())
+        .expect("an error frame");
+    assert_eq!(error["data"]["object"], "text_completion");
+    assert_eq!(error["data"]["choices"][0]["text"], "");
+    assert_eq!(error["data"]["choices"][0]["finish_reason"], "error");
+    assert_eq!(error["data"]["error"]["code"], "insufficient_memory");
+    assert_eq!(frames.last().expect("a last frame")["data"], "[DONE]");
+
+    // Live-buffer exhaustion releases the idle conversation and says so.
+    backend.fallback(Script::failing(
+        "[metal::malloc] Resource limit (499000) exceeded.",
+    ));
+    let (status, body) = post_json(
+        &client,
+        &format!("{base}/v1/chat/completions"),
+        &[],
+        Some(&chat),
+    )
+    .await;
+    assert_eq!(status, 507);
+    assert_eq!(body["error"]["code"], "insufficient_memory");
+    let message = body["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with(
+            "the request reached the GPU's limit on live buffers \
+             ([metal::malloc] Resource limit (499000) exceeded.). This limit counts buffer \
+             objects, and it is not a shortage of memory. The engine released the saved state \
+             of 1 idle conversation"
+        ),
+        "{message}"
+    );
+    let (_, snapshot) = get_json(&client, &format!("{base}/v1/mtplx/snapshot")).await;
+    let events = snapshot["memory_guard_events"]
+        .as_array()
+        .expect("guard events");
+    let shed = events
+        .iter()
+        .find(|event| event["action"] == "resource_count_shed")
+        .expect("a resource-count shed event");
+    assert_eq!(shed["released_entries"], 1);
+    assert_eq!(shed["bank_entries_after"], 0);
+    assert_eq!(shed["cache_cleared"], true);
+}

@@ -2213,3 +2213,17 @@ uncommitted ~`735`); `mtplx-engine/src/bank.rs` (`BankStats` `163`,
 `mod memory_footprint`, `AppState.pressure`); `mtplx-telemetry/src/lib.rs`
 (`TelemetrySnapshot`, `MemoryTelemetry`); `mtplx-server/src/info/native.rs`
 (native snapshot memory/caps/plan).
+
+**Post-audit batch 12 (allocation and resource-count 507s).** The
+allocation-failure and live-buffer classifiers and their 507 messages are
+now ported (`mtplx-server/src/failure.rs`): an allocation failure trims the
+bank to half its effective budget (static maximum capped by the live dynamic
+ceiling) and clears the allocator pool; a resource-count failure drops all
+unprotected saved state and clears the pool. Both record Python's guard
+events, and streamed chat/completions failures use Python's error-frame
+envelope. Engine trims protect named sessions waiting for a lane as well as
+running ones. Still open from this part of the audit: a Python-faithful
+`release_idle_sessions` (the server currently reports released bank entries
+as the released conversations), put-time effective-max enforcement,
+activity-pin touches, the sustained-critical abort, prefill admission and
+the per-chunk guard.

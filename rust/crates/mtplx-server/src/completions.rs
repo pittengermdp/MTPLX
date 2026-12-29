@@ -15,8 +15,8 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use mtplx_api::chat::ChatMeta;
 use mtplx_api::encode::{
-    ScoringTotals, Totals, completion, completion_chunk, completion_final_chunk,
-    prompt_scoring_body,
+    ScoringTotals, Totals, completion, completion_chunk, completion_error_chunk,
+    completion_final_chunk, prompt_scoring_body,
 };
 use mtplx_api::request::{
     CompletionKind, CompletionParams, Prompt, check_prompt_scoring, logprobs_top_k_limit,
@@ -192,12 +192,13 @@ pub async fn completions(
     .with_special_tokens();
     let relay = Relay::new(run, decoder);
     if prepared.stream {
-        stream(meta, prompt_tokens, relay, ticket, prepared.stats)
+        stream(&state, meta, prompt_tokens, relay, ticket, prepared.stats)
     } else {
         let tokenizer = prepared
             .logprobs
             .then(|| Arc::clone(state.encoder.tokenizer()));
         collect(
+            &state,
             meta,
             prompt_tokens,
             relay,
@@ -226,7 +227,7 @@ async fn score(state: &Arc<AppState>, meta: &ChatMeta, scoring: Scoring) -> Resp
             Some(Event::Done(generation)) => break generation,
             Some(Event::Token(_)) => {}
             Some(Event::Failed(message)) => {
-                return error_response(&ApiError::server(message).with_kind("server_error"));
+                return error_response(&crate::failure::engine_failure(state, message));
             }
             None => {
                 return error_response(
@@ -264,6 +265,7 @@ async fn score(state: &Arc<AppState>, meta: &ChatMeta, scoring: Scoring) -> Resp
 }
 
 fn stream(
+    state: &Arc<AppState>,
     meta: ChatMeta,
     prompt_tokens: usize,
     mut relay: Relay,
@@ -271,6 +273,7 @@ fn stream(
     stats: Map<String, Value>,
 ) -> Response {
     let (frames, response) = event_stream();
+    let state = Arc::clone(state);
     tokio::spawn(async move {
         let ended = loop {
             let step = tokio::select! {
@@ -282,8 +285,12 @@ fn stream(
                 Step::Finished(deltas, ended) => (deltas, Some(*ended)),
                 Step::ToolBlock(_) => (Vec::new(), None),
                 Step::Failed(message) => {
-                    let error = ApiError::server(message).with_kind("server_error");
-                    http::send(&frames, &SseFrame::json(&error.body())).await;
+                    let error = crate::failure::engine_failure(&state, message);
+                    http::send(
+                        &frames,
+                        &SseFrame::json(&completion_error_chunk(&meta, &error.error_object())),
+                    )
+                    .await;
                     http::send(&frames, &SseFrame::done()).await;
                     return;
                 }
@@ -312,6 +319,7 @@ fn stream(
 /// The non-stream answer; `logprobs` holds the tokenizer that names the
 /// first token's alternatives, for a request that asked for them.
 async fn collect(
+    state: &Arc<AppState>,
     meta: ChatMeta,
     prompt_tokens: usize,
     mut relay: Relay,
@@ -326,7 +334,7 @@ async fn collect(
             Step::Finished(deltas, ended) => (deltas, Some(*ended)),
             Step::ToolBlock(_) => (Vec::new(), None),
             Step::Failed(message) => {
-                return error_response(&ApiError::server(message).with_kind("server_error"));
+                return error_response(&crate::failure::engine_failure(state, message));
             }
         };
         for delta in deltas {

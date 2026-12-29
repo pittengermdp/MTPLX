@@ -96,6 +96,19 @@ pub fn chat_final_chunk(meta: &ChatMeta, finish_reason: &str, totals: Totals) ->
     Value::Object(body)
 }
 
+/// A streamed chat error frame: an empty delta, `finish_reason: "error"`,
+/// and the error object at the top level, as Python's chat stream writes it.
+#[must_use]
+pub fn chat_error_chunk(meta: &ChatMeta, error: &Value) -> Value {
+    let mut body = envelope(
+        meta,
+        "chat.completion.chunk",
+        choice("delta", json!({}), Some("error")),
+    );
+    body.insert("error".to_owned(), error.clone());
+    Value::Object(body)
+}
+
 /// `{"content": text}`.
 #[must_use]
 pub fn content_delta(text: &str) -> Value {
@@ -213,13 +226,28 @@ pub fn completion_final_chunk(meta: &ChatMeta, finish_reason: &str, totals: Tota
     Value::Object(body)
 }
 
+/// A streamed completions error frame: empty text, `finish_reason: "error"`,
+/// and the error object at the top level, as Python's completions stream
+/// writes it.
+#[must_use]
+pub fn completion_error_chunk(meta: &ChatMeta, error: &Value) -> Value {
+    let mut body = envelope(
+        meta,
+        "text_completion",
+        choice("text", json!(""), Some("error")),
+    );
+    body.insert("error".to_owned(), error.clone());
+    Value::Object(body)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::{
-        ScoringTotals, Totals, chat_completion, chat_final_chunk, chat_role_chunk,
-        completion_chunk, prompt_scoring_body, tool_call_start_delta,
+        ScoringTotals, Totals, chat_completion, chat_error_chunk, chat_final_chunk,
+        chat_role_chunk, completion_chunk, completion_error_chunk, prompt_scoring_body,
+        tool_call_start_delta,
     };
     use crate::ChatMeta;
 
@@ -263,6 +291,21 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&tool_call_start_delta(0, "call_1", "f")).unwrap(),
             r#"{"tool_calls":[{"index":0,"function":{"name":"f","arguments":""},"id":"call_1","type":"function"}]}"#
+        );
+    }
+
+    /// Python's streamed error frames keep the chunk envelope, finish with
+    /// `"error"` and carry the error object after the choices.
+    #[test]
+    fn error_frames_are_chunks_with_the_error_at_the_top() {
+        let error = json!({"message": "bad", "type": "server_error", "code": "x", "param": null});
+        assert_eq!(
+            serde_json::to_string(&chat_error_chunk(&meta(), &error)).unwrap(),
+            r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":7,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"error"}],"error":{"message":"bad","type":"server_error","code":"x","param":null}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&completion_error_chunk(&meta(), &error)).unwrap(),
+            r#"{"id":"chatcmpl-1","object":"text_completion","created":7,"model":"m","choices":[{"index":0,"text":"","finish_reason":"error"}],"error":{"message":"bad","type":"server_error","code":"x","param":null}}"#
         );
     }
 

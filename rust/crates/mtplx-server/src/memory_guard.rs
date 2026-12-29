@@ -239,15 +239,24 @@ fn engine_busy(state: &AppState, engine: &EngineStatus) -> bool {
     state.telemetry.active() > 0 || engine.active_requests > 0 || engine.queued_requests > 0
 }
 
-/// One trim command's `(entries evicted, bytes after)`. A trim answer that
-/// reports a cache-clear failure is logged, not treated as a failed trim,
-/// because Python's guard swallows a `clear_cache()` error.
-fn trim_command(
+/// One trim command's receipt. A trim answer that reports a cache-clear
+/// failure is logged, not treated as a failed trim, because Python's guard
+/// swallows a `clear_cache()` error.
+pub(crate) struct TrimOutcome {
+    /// Entries the bank dropped.
+    pub(crate) entries: usize,
+    /// Bytes the bank holds afterwards.
+    pub(crate) bytes_after: u64,
+    /// Whether the MLX cache was cleared.
+    pub(crate) cache_cleared: bool,
+}
+
+pub(crate) fn trim_command(
     state: &AppState,
     target_bytes: u64,
     reason: BankTrimReason,
     clear_mlx_cache: bool,
-) -> Result<(usize, u64), String> {
+) -> Result<TrimOutcome, String> {
     match state.backend.bank(
         BankCommand::Trim {
             target_bytes,
@@ -259,15 +268,24 @@ fn trim_command(
         Ok(BankAnswer::Trimmed {
             entries,
             bytes_after,
+            cache_cleared,
             cache_error,
             ..
         }) => {
-            if let Some(error) = cache_error {
+            if let Some(error) = &cache_error {
                 tracing::warn!(%error, "the memory-pressure guard could not clear the MLX cache");
             }
-            Ok((entries, bytes_after))
+            Ok(TrimOutcome {
+                entries,
+                bytes_after,
+                cache_cleared,
+            })
         }
-        Ok(BankAnswer::NoBank) => Ok((0, 0)),
+        Ok(BankAnswer::NoBank) => Ok(TrimOutcome {
+            entries: 0,
+            bytes_after: 0,
+            cache_cleared: false,
+        }),
         Ok(_) => Err("the session bank answered a trim with an unexpected answer".to_owned()),
         Err(error) => Err(format!("the memory-pressure trim failed: {error}")),
     }
@@ -299,14 +317,15 @@ fn trim_for_pressure(state: &AppState, level: u8) -> Result<(usize, u64), String
             return Ok((0, 0));
         }
         // No bank, critical pressure: Python still clears the allocator pool.
-        return trim_command(state, 0, reason, true);
+        return trim_command(state, 0, reason, true).map(|trim| (trim.entries, trim.bytes_after));
     };
     let target = if level >= 4 {
         0
     } else {
         report.stats.bytes.min(report.limits.max_bytes) / 2
     };
-    let (entries, bytes_after) = trim_command(state, target, reason, level >= 4)?;
+    let trimmed = trim_command(state, target, reason, level >= 4)?;
+    let (entries, bytes_after) = (trimmed.entries, trimmed.bytes_after);
     if level < 4 && entries > 0 {
         // The trim's cache-clear flag has to be known before the command
         // runs. Python only clears the pool at WARNING when the trim gave
@@ -323,6 +342,35 @@ fn explicit_bank_budget() -> bool {
     std::env::var("MTPLX_SESSION_BANK_MAX_BYTES").is_ok_and(|value| !value.trim().is_empty())
 }
 
+/// Python's live dynamic bank ceiling, when the bank is auto-sized and every
+/// reading it needs is available. `None` keeps the static budget: an
+/// explicit `MTPLX_SESSION_BANK_MAX_BYTES` turns the ceiling off, and a plan
+/// or allocator reading that is not available leaves the bank alone.
+pub(crate) fn live_bank_ceiling(engine: &EngineStatus) -> Option<u64> {
+    if explicit_bank_budget() {
+        return None;
+    }
+    let bank_bytes = engine.session_bank.as_ref()?.bytes;
+    let Some(plan) = engine.memory_plan.as_ref().filter(|plan| plan.available) else {
+        return None;
+    };
+    let active = engine.mlx_active_bytes?;
+    let active = u64::try_from(active).unwrap_or(u64::MAX);
+    let peak = engine.mlx_peak_bytes.map_or(active, |peak| {
+        u64::try_from(peak).unwrap_or(u64::MAX).max(active)
+    });
+    let working = active
+        .saturating_sub(plan.model_weights_bytes)
+        .saturating_sub(bank_bytes);
+    let play = plan.usable_bytes.saturating_sub(plan.model_weights_bytes);
+    let transient = mtplx_engine::memory_plan::transient_reserve_bytes(peak, active, Some(play));
+    Some(mtplx_engine::memory_plan::bank_dynamic_ceiling(
+        plan,
+        working,
+        Some(transient),
+    ))
+}
+
 /// Python's dynamic-ceiling guard step: give back bank entries when live
 /// working-set growth has lowered the plan's ceiling under the bank.
 ///
@@ -333,38 +381,22 @@ fn dynamic_ceiling_check(state: &AppState, engine: &EngineStatus) {
     let Some(bank_bytes) = engine.session_bank.as_ref().map(|bank| bank.bytes) else {
         return;
     };
-    let Some(plan) = engine.memory_plan.as_ref().filter(|plan| plan.available) else {
+    let Some(ceiling) = live_bank_ceiling(engine) else {
         return;
     };
-    if explicit_bank_budget() {
-        return;
-    }
-    let Some(active) = engine.mlx_active_bytes else {
-        return;
-    };
-    let active = u64::try_from(active).unwrap_or(u64::MAX);
-    let peak = engine.mlx_peak_bytes.map_or(active, |peak| {
-        u64::try_from(peak).unwrap_or(u64::MAX).max(active)
-    });
-    let working = active
-        .saturating_sub(plan.model_weights_bytes)
-        .saturating_sub(bank_bytes);
-    let play = plan.usable_bytes.saturating_sub(plan.model_weights_bytes);
-    let transient = mtplx_engine::memory_plan::transient_reserve_bytes(peak, active, Some(play));
-    let ceiling = mtplx_engine::memory_plan::bank_dynamic_ceiling(plan, working, Some(transient));
     if bank_bytes <= ceiling.saturating_add(DYNAMIC_CEILING_SLACK_BYTES) {
         state.pressure.note_ok("dynamic_ceiling");
         return;
     }
     match trim_command(state, ceiling, BankTrimReason::DynamicCeiling, false) {
-        Ok((entries, bytes_after)) => {
+        Ok(trim) => {
             state.pressure.note_ok("dynamic_ceiling");
-            if entries > 0 {
+            if trim.entries > 0 {
                 state.pressure.record_event(json!({
                     "action": "dynamic_ceiling",
                     "ceiling_bytes": ceiling,
-                    "bank_entries_evicted": entries,
-                    "bank_bytes_after": bytes_after,
+                    "bank_entries_evicted": trim.entries,
+                    "bank_bytes_after": trim.bytes_after,
                 }));
             }
         }

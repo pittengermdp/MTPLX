@@ -97,6 +97,9 @@ pub struct Script {
     /// The prompt's scores, reported to a scoring request
     /// ([`Request::score_top_k`]) in place of tokens.
     pub prompt_scores: Option<PromptScores>,
+    /// When set, the request fails immediately with this message instead of
+    /// generating, as an engine allocator or scheduler failure does.
+    pub failure: Option<String>,
 }
 
 impl Script {
@@ -112,6 +115,16 @@ impl Script {
             first_logprobs: None,
             session: None,
             prompt_scores: None,
+            failure: None,
+        }
+    }
+
+    /// A script that fails immediately with `message`, before any token.
+    #[must_use]
+    pub fn failing(message: impl Into<String>) -> Self {
+        Self {
+            failure: Some(message.into()),
+            ..Self::new(Vec::new(), FinishReason::Stop)
         }
     }
 }
@@ -456,6 +469,10 @@ fn play(
         )));
         return;
     };
+    if let Some(message) = script.failure.as_ref() {
+        (request.sink)(Event::Failed(message.clone()));
+        return;
+    }
     if request.score_top_k.is_some() {
         // A scoring request runs no decode: it ends with the scores, or
         // cancelled without them.

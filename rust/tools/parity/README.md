@@ -3947,3 +3947,37 @@ failure sheds, per-chunk guard, 507 refusal and served A/B remain open.
 Regression evidence for this batch: 123 engine tests (12 model-load tests
 ignored) plus its suites, 171 server library tests and 7 contract tests, and
 a clean `cargo check --workspace`.
+
+### Production parity, batch 12: allocation-failure and resource-count 507s (2026-12-28)
+
+A generation that fails with Python's allocation markers (`insufficient
+memory`, `out of memory`, `failed to allocate`,
+`kIOGPUCommandBufferCallbackErrorOutOfMemory`, `metal::malloc`,
+`maximum allowed buffer size`) is no longer an anonymous 500. The server
+classifies the failure, sheds, and answers the structured 507 with code
+`insufficient_memory`. An ordinary memory refusal trims the session bank to
+half its effective budget (the static maximum capped by the live dynamic
+ceiling, protecting in-flight sessions), clears the MLX pool, and records
+`allocation_failure_shed` with the bank bytes and cache receipt. A
+resource-count failure (`resource limit` plus `exceeded`) releases every
+saved entry not in flight, clears the pool, records `resource_count_shed`
+(released entries, bank count and bytes), and names the live-buffer limit
+and what was released in the message. Both messages include Python's
+plan-dependent advice, including the `--context-window` and `--allow-swap`
+variants.
+
+Open chat and completions streams now emit Python's error frame envelope
+(`choices[0].finish_reason: "error"` with the error object at the top level)
+followed by `[DONE]`; both API encode functions are pinned to Python's key
+order. Non-streaming failures keep the matching HTTP status and JSON error
+body. The engine's trim protection also includes queued requests that named
+a session, so a shed cannot evict a conversation waiting for a lane.
+
+Regression evidence for this batch: 89 API tests, 123 engine tests
+(12 ignored) plus its suites, 179 server library tests and 8 contract tests
+(including an end-to-end HTTP test for the JSON 507, both streamed error
+frames and both shed events), and a clean `cargo check --workspace`. Still
+open: put-time dynamic-ceiling enforcement and the activity-pin touch, the
+sustained-critical abort, prefill admission and its reclamation ladder, the
+per-chunk prefill guard, memory-priced 507 refusal, the `allow_swap`
+admission bypass, retrieval/prefill-safety policies and served A/B.
