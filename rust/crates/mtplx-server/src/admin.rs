@@ -201,9 +201,15 @@ fn prefix_row(entry: &BankEntryReport) -> Value {
 
 /// The bank's own object: its budgets, its numbers, its entries and its
 /// cold tier.
-fn session_bank(report: &BankReport, ssd: Option<&SsdDescription>) -> Value {
+pub(crate) fn session_bank(report: &BankReport, ssd: Option<&SsdDescription>) -> Value {
     let ssd_hits = report.stats.ssd.as_ref().map_or(0, |stats| stats.hits);
     let lookup = report.last_lookup.as_ref();
+    let effective_max_bytes = report
+        .stats
+        .dynamic_ceiling_bytes
+        .map_or(report.limits.max_bytes, |ceiling| {
+            report.limits.max_bytes.min(ceiling)
+        });
     let active_sessions: Vec<String> = report
         .entries
         .iter()
@@ -214,7 +220,10 @@ fn session_bank(report: &BankReport, ssd: Option<&SsdDescription>) -> Value {
     json!({
         "max_entries": report.limits.max_entries,
         "max_bytes": report.limits.max_bytes,
-        "effective_max_bytes": report.limits.max_bytes,
+        "effective_max_bytes": effective_max_bytes,
+        "dynamic_ceiling_bytes": report.stats.dynamic_ceiling_bytes,
+        "dynamic_ceiling_errors": report.stats.dynamic_ceiling_errors,
+        "active_pin_ttl_s": report.stats.active_pin_ttl_s,
         "per_session_max_bytes": report.limits.per_session_max_bytes,
         "per_session_max_entries": report.limits.per_session_max_entries,
         "idle_ttl_s": report.limits.idle_ttl_s,

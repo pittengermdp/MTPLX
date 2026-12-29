@@ -4133,3 +4133,28 @@ bank reclaimable accounting, switch/`allow_swap` bypass, missing readings),
 prefill admission and its reclamation ladder, the per-chunk prefill guard,
 memory-priced admission refusal, queued abort paths, retrieval/prefill-safety
 policies, diagnostics/capabilities parity and served A/B.
+
+### Production parity, batch 18: dynamic-ceiling health and bank diagnostics (2026-12-28)
+
+The session bank now keeps Python's live dynamic-ceiling state and exposes
+it where Python does. `BankStats` carries `dynamic_ceiling_bytes`,
+`dynamic_ceiling_errors` and `active_pin_ttl_s`. The bank stores the startup
+memory plan, computes the live ceiling from MLX active and peak memory at
+creation, on each put, and whenever a report is built for publish or
+`/admin/sessions`; a put whose allocator reading fails counts a
+`dynamic_ceiling_errors` entry and keeps the static budget, matching
+`effective_max_bytes`. The admin `session_bank` object now reports
+`effective_max_bytes = min(max_bytes, dynamic ceiling)`, the last ceiling,
+the error count and the active-pin TTL, and `/health` carries its own
+`session_bank` object (zeroed from the engine's stats when no report has been
+built yet).
+
+Regression evidence for this batch: an engine test of commit-time ceiling
+recording and failed-reading accounting, 125 engine tests (12 ignored) plus
+its suites, 194 server library tests, 9 contract tests including the new
+`/health` `session_bank` assertions, and a clean
+`cargo check --workspace --all-targets`. Still open: in-generation prefill
+admission and its reclamation ladder, the per-chunk prefill guard,
+memory-priced admission refusal, queued abort paths, retrieval/prefill-safety
+policies, the broader diagnostics/capabilities surface, remaining production
+turbo lanes, and served A/B.

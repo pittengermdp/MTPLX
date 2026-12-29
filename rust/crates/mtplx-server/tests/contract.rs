@@ -1564,6 +1564,9 @@ async fn the_answers_report_the_api_key_policy() {
     assert_eq!(health["rate_limit_per_minute"], 0);
     assert_eq!(health["startup"]["api_key_required"], false);
     assert_eq!(health["startup"]["api_key_source"], "none");
+    assert!(health["session_bank"].is_object());
+    assert_eq!(health["session_bank"]["dynamic_ceiling_errors"], 0);
+    assert_eq!(health["session_bank"]["dynamic_ceiling_bytes"], Value::Null);
     assert_eq!(settings["api_key_required"], false);
     assert_eq!(settings["api_key_source"], "none");
     assert_eq!(root["openwebui"]["api_key"], "leave blank for localhost");

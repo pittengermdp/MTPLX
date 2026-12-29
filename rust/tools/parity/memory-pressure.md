@@ -2269,3 +2269,11 @@ and records `memory_refused_before_stream`. Qwen4's idle-vision, queued
 persistence and idle-temporary terms are zero in this runtime. The
 in-generation prefill admission, its reclamation ladder and the per-chunk
 guard remain open.
+
+**Post-audit batch 18 (ceiling and bank diagnostics).** The bank now tracks
+`dynamic_ceiling_bytes`, `dynamic_ceiling_errors` and `active_pin_ttl_s`;
+it refreshes the live ceiling at creation, on puts and when a report is
+built. Admin `session_bank` reports the effective maximum as the minimum of
+the static budget and the last ceiling, plus the ceiling fields, and `/health`
+now carries the same `session_bank` object. The in-generation prefill
+admission, per-chunk guard and broader diagnostics remain open.

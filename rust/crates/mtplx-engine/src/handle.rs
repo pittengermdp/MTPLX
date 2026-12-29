@@ -1399,6 +1399,7 @@ impl<'a> Serving<'a> {
         };
         match command {
             BankCommand::Report => {
+                bank.refresh_dynamic_ceiling();
                 BankWork::Report(Box::new(bank.report(last_lookup)), bank.ssd_admin())
             }
             BankCommand::ClearSession(session) => {
@@ -1885,12 +1886,15 @@ impl<'a> Serving<'a> {
                 if !plan.available {
                     return None;
                 }
-                let active = u64::try_from(mlx_rs::memory::active_memory().ok()?).ok()?;
-                let peak = u64::try_from(mlx_rs::memory::peak_memory().ok()?).ok()?;
+                let active = mlx_rs::memory::active_memory()
+                    .ok()
+                    .and_then(|bytes| u64::try_from(bytes).ok());
+                let peak = mlx_rs::memory::peak_memory()
+                    .ok()
+                    .and_then(|bytes| u64::try_from(bytes).ok());
                 Some(CommitCeiling {
                     plan,
-                    active_bytes: active,
-                    peak_bytes: peak,
+                    readings: active.zip(peak),
                 })
             })
             .flatten();
@@ -1932,13 +1936,14 @@ impl<'a> Serving<'a> {
     }
 
     /// Put the scheduler's state where status readers see it.
-    fn publish(&self) {
+    fn publish(&mut self) {
         let active: usize = self.running.values().map(|r| r.lane.generated()).sum();
         let busy = !self.idle();
         let report = self.bank_dirty.replace(false).then(|| {
-            self.bank
-                .as_ref()
-                .map(|bank| bank.report(self.last_lookup.clone()))
+            self.bank.as_mut().map(|bank| {
+                bank.refresh_dynamic_ceiling();
+                bank.report(self.last_lookup.clone())
+            })
         });
         update(self.status, |s| {
             s.state = if busy {

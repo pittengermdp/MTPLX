@@ -880,6 +880,17 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     body.insert("metal_memory_caps".into(), memory_caps_receipt(&engine));
     body.insert("memory_plan".into(), memory_plan(&state));
     body.insert("allow_swap".into(), json!(state.allow_swap()));
+    let bank = engine.bank_report.as_ref().map_or_else(
+        || {
+            let report = mtplx_engine::BankReport {
+                stats: engine.session_bank.clone().unwrap_or_default(),
+                ..mtplx_engine::BankReport::default()
+            };
+            crate::admin::session_bank(&report, None)
+        },
+        |report| crate::admin::session_bank(report, None),
+    );
+    body.insert("session_bank".into(), bank);
     state.pressure.write_health_fields(&mut body);
     body.insert(
         "compute_mode".into(),
