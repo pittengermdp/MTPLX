@@ -1354,26 +1354,6 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn tmp_m_dependence() -> Result<()> {
-        use crate::glue::tests::{HIDDEN, same_bits};
-        use crate::qsa::tests::bf16_normal;
-        use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
-        let on = quality(true)?;
-        for seed in [810u64, 811] {
-            let x35 = bf16_normal(&[1, 35, HIDDEN], seed)?;
-            let x34 = x35.index((.., ..34, ..));
-            let m35 = on.in_proj.forward_joined(&x35)?.unwrap();
-            let m34 = on.in_proj.forward_joined(&x34)?.unwrap();
-            for (name, i) in [("qkv",0usize),("z",1),("b",2),("a",3)] {
-                let a = m35[i].index((.., ..34, ..));
-                let b = m34[i].clone();
-                println!("seed {seed} {name}: joined M35 rows0..33 == joined M34: {}", same_bits(&a, &b)?);
-            }
-        }
-        Ok(())
-    }
-
     /// `MTPLX_FUSED_GDN_INPROJ` reads Python's `_fused_gdn_in_proj_enabled`
     /// spellings: truthy values only, unset off.
     #[test]
