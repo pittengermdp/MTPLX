@@ -2258,3 +2258,14 @@ every scheduler step for running and named waiting sessions; global eviction
 prefers idle sessions over touched ones. Not surfaced: Python's
 `dynamic_ceiling_errors` / `last_dynamic_ceiling_bytes`; admission, per-chunk
 guard, pre-stream refusal and queued abort paths remain open.
+
+**Post-audit batch 17 (pre-stream refusal).**
+`_reject_memory_short_before_stream` is ported in `mtplx-server/src/admission.rs`
+and runs in chat preparation and completions after prompt validation, before
+any response opens. With no request running, it compares the Mac's available
+memory plus the allocator pool and bank bytes against the admission abort
+floor; a shortfall answers Python's structured 507 with the `memory` detail
+and records `memory_refused_before_stream`. Qwen4's idle-vision, queued
+persistence and idle-temporary terms are zero in this runtime. The
+in-generation prefill admission, its reclamation ladder and the per-chunk
+guard remain open.

@@ -10,6 +10,7 @@
 //! `mtplx_stats` as the Python server does.
 
 pub mod admin;
+mod admission;
 pub mod backend;
 mod banking;
 mod chat;

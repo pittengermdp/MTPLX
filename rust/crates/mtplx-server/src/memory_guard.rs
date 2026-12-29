@@ -239,7 +239,7 @@ fn allocator_pressure(engine: &EngineStatus, footprint: Option<u64>) -> (u8, f64
 /// server's in-flight registry includes queued requests, as Python's
 /// dashboard registry does; the engine's own counts cover a fake backend or
 /// a request registered before this server built its telemetry.
-fn engine_busy(state: &AppState, engine: &EngineStatus) -> bool {
+pub(crate) fn engine_busy(state: &AppState, engine: &EngineStatus) -> bool {
     state.telemetry.active() > 0 || engine.active_requests > 0 || engine.queued_requests > 0
 }
 

@@ -224,6 +224,7 @@ fn prepare(
         }
     }
     telemetry.extend(budget.stats);
+    crate::admission::reject_memory_short_before_stream(state, prompt.len())?;
     Ok(Prepared {
         job: Job {
             session: None,

@@ -4104,3 +4104,32 @@ answer, 190 server library tests and 9 contract tests, and a clean
 `cargo check --workspace --all-targets`. Still open: Python's warning logs for
 tiny and clamped max_tokens, the admission/pre-chunk guards, queued abort
 paths, retrieval/prefill-safety policies and served A/B.
+
+### Production parity, batch 17: pre-stream memory-short refusal (2026-12-28)
+
+Python's `_reject_memory_short_before_stream` is now ported. Chat preparation
+(also used by Responses and Messages) and completions check, after prompt
+validation and before any response opens, whether the idle Mac has less free
+memory plus this engine's reclaimable memory than the Mac's admission abort
+floor. Refused requests get Python's structured 507 (`insufficient_memory`)
+with the `memory` detail (refusal reason, prompt tokens, system available and
+abort-floor bytes, allocator pool, bank bytes, and the zero vision,
+queued-persistence and idle-temporary terms Qwen4 reports), and record the
+`memory_refused_before_stream` guard event with the full system-memory
+reading. The refusal is bypassed by `--allow-swap` and by
+`MTPLX_PREFILL_ADMISSION_SHED`; it does not fire while the engine is busy, when
+the allocator limit or reading is unavailable, or when active memory is zero.
+
+The reclaimable terms are measured from the live engine status: MLX's cache
+pool and the session bank's bytes. Qwen4 has no idle-vision term, its queued
+SSD snapshots are cancelled with evicted RAM entries in this port, and its
+engine does not retain an idle temporary pool between requests, so those
+terms are zero as they are on the served Python runtime.
+
+Regression evidence for this batch: 4 admission tests (shortfall, pool and
+bank reclaimable accounting, switch/`allow_swap` bypass, missing readings),
+194 server library tests and 9 contract tests, and a clean
+`cargo check --workspace --all-targets`. Still open: the in-generation
+prefill admission and its reclamation ladder, the per-chunk prefill guard,
+memory-priced admission refusal, queued abort paths, retrieval/prefill-safety
+policies, diagnostics/capabilities parity and served A/B.

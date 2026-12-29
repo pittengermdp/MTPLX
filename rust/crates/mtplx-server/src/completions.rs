@@ -111,6 +111,7 @@ fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Plan, 
     };
     let sampling = generate::sampling(state, temperature, top_p, top_k, params.seed)?;
     let priority = request_priority(headers, params.metadata.as_ref());
+    crate::admission::reject_memory_short_before_stream(state, prompt.len())?;
     if let CompletionKind::PromptScoring(top_k) = kind {
         check_prompt_scoring(
             top_k,
