@@ -13,6 +13,7 @@ use crate::Result;
 
 thread_local! {
     static ROW_STABLE: Cell<Option<RowStableKernels>> = const { Cell::new(None) };
+    static QUANTIZED_STABLE: Cell<Option<QuantizedRows>> = const { Cell::new(None) };
 }
 
 /// How a [`RowStable`] scope computes the rows of a quantized projection.
@@ -121,6 +122,59 @@ impl Drop for RowStable {
     }
 }
 
+/// While this guard is alive on this thread,
+/// [`QuantizedLinear::forward`] computes every row of a multi-row input so
+/// that it equals its one-row call, while [`DenseLinear`] and every other
+/// lane keep free rows. This is the scope production's
+/// `mtplx.row_stable_verify` gives greedy verify forwards: it installs a hook
+/// on `mx.quantized_matmul` only, so quantized projections are row-stable and
+/// the attention, dense, hyper-connection and expert lanes are not.
+///
+/// The full [`RowStable`] guard also row-stabilizes dense projections and
+/// attention; the engine's production verify uses this narrower guard for
+/// greedy rounds, and the full guard remains for the port's one-token
+/// identity mode.
+#[derive(Debug)]
+#[must_use = "the mode ends when the guard drops"]
+pub struct QuantizedRowStable {
+    previous: Option<QuantizedRows>,
+}
+
+impl QuantizedRowStable {
+    /// Turn quantized-only row stability on until the guard drops, with the
+    /// `qproduct` kernel for 2 to 16 rows where the geometry fits.
+    pub fn enter() -> Self {
+        Self::enter_with(QuantizedRows::Qproduct)
+    }
+
+    /// Turn quantized-only row stability on with the kernel form `rows`
+    /// allows.
+    pub fn enter_with(rows: QuantizedRows) -> Self {
+        Self {
+            previous: QUANTIZED_STABLE.replace(Some(rows)),
+        }
+    }
+
+    /// Whether the quantized-only mode is on for this thread.
+    #[must_use]
+    pub fn active() -> bool {
+        QUANTIZED_STABLE.get().is_some()
+    }
+
+    /// The quantized kernel form the mode allows on this thread, or `None`
+    /// outside it.
+    #[must_use]
+    pub fn kernels() -> Option<QuantizedRows> {
+        QUANTIZED_STABLE.get()
+    }
+}
+
+impl Drop for QuantizedRowStable {
+    fn drop(&mut self) {
+        QUANTIZED_STABLE.set(self.previous);
+    }
+}
+
 /// An affine-quantized `nn.QuantizedLinear` without bias: `x @ W.T`.
 #[derive(Debug, Clone)]
 pub struct QuantizedLinear {
@@ -158,10 +212,13 @@ impl QuantizedLinear {
         if let Some(out) = crate::row_stable::quantized_rows(x, self)? {
             return Ok(out);
         }
-        if let Some(out) = crate::row_stable::free_qproduct(x, self)? {
+        let quantized_stable = RowStable::active() || QuantizedRowStable::active();
+        if !quantized_stable && let Some(out) = crate::row_stable::free_qproduct(x, self)? {
             return Ok(out);
         }
-        project_rows(x, self.out_features(), |rows| self.matmul(rows))
+        project_rows(x, self.out_features(), quantized_stable, |rows| {
+            self.matmul(rows)
+        })
     }
 
     /// The stock call, or with [`crate::QmmPad16`] on, its rows padded to
@@ -224,19 +281,20 @@ impl DenseLinear {
         if let Some(out) = crate::dense_rows::dense_rows(x, &self.weight)? {
             return Ok(out);
         }
-        project_rows(x, self.weight.shape()[0], |rows| {
+        project_rows(x, self.weight.shape()[0], RowStable::active(), |rows| {
             crate::launches::note("dense.matmul");
             Ok(matmul(rows, self.weight.t())?)
         })
     }
 }
 
-/// `project(x)`, or under [`RowStable`] and for more than one row, `project`
-/// of each row on its own, the results joined in `x`'s leading shape with
-/// `out_features` last.
+/// `project(x)`, or when `stable` is set and there is more than one row,
+/// `project` of each row on its own, the results joined in `x`'s leading
+/// shape with `out_features` last.
 fn project_rows(
     x: &Array,
     out_features: i32,
+    stable: bool,
     project: impl Fn(&Array) -> Result<Array>,
 ) -> Result<Array> {
     let shape = x.shape();
@@ -244,7 +302,7 @@ fn project_rows(
         .split_last()
         .ok_or_else(|| crate::Error::Format("a projection input needs a feature axis".into()))?;
     let rows: i32 = lead.iter().product();
-    if rows <= 1 || !RowStable::active() {
+    if rows <= 1 || !stable {
         return project(x);
     }
     let flat = x.reshape(&[rows, features])?;
@@ -679,7 +737,10 @@ fn check_signs(module: &str, signs: &Array, inputs: i32) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DenseLinear, Lut4Half, Lut4Switch, QuantizedLinear, RowStable, RowStableKernels};
+    use super::{
+        DenseLinear, Lut4Half, Lut4Switch, QuantizedLinear, QuantizedRowStable, QuantizedRows,
+        RowStable, RowStableKernels,
+    };
     use crate::{Error, Result};
     use mlx_rs::ops::indexing::IndexOp;
     use mlx_rs::ops::{QuantizationMode, QuantizeOptions, concatenate, quantize};
@@ -879,6 +940,22 @@ mod tests {
     }
 
     #[test]
+    fn quantized_row_stable_guards_nest_with_their_kernels() {
+        assert_eq!(QuantizedRowStable::kernels(), None);
+        {
+            let _outer = QuantizedRowStable::enter_with(QuantizedRows::Qmv);
+            assert_eq!(QuantizedRowStable::kernels(), Some(QuantizedRows::Qmv));
+            assert!(!RowStable::active(), "dense and attention stay free rows");
+            {
+                let _inner = QuantizedRowStable::enter();
+                assert_eq!(QuantizedRowStable::kernels(), Some(QuantizedRows::Qproduct));
+            }
+            assert_eq!(QuantizedRowStable::kernels(), Some(QuantizedRows::Qmv));
+        }
+        assert_eq!(QuantizedRowStable::kernels(), None);
+    }
+
+    #[test]
     fn row_stable_rows_equal_one_row_calls() -> Result<()> {
         let projection = projection()?;
         let x = bf16_normal(&[1, 4, 512], 8)?;
@@ -897,6 +974,60 @@ mod tests {
         assert!(!RowStable::active(), "the mode ends with its guard");
         assert_eq!(stable.shape(), &[1, 4, 256]);
         assert!(stable.eq_values(&expected)?);
+        Ok(())
+    }
+
+    /// Production's greedy verify row-stabilizes quantized projections only:
+    /// the quantized rows equal one-row calls under the narrower guard, while a
+    /// dense projection keeps the stock multi-row product even where that
+    /// product differs from its one-row calls.
+    #[test]
+    fn quantized_row_stable_keeps_dense_projections_on_free_rows() -> Result<()> {
+        let projection = projection()?;
+        let x = bf16_normal(&[1, 4, 512], 8)?;
+        let one_row = (0..4)
+            .map(|row| projection.forward(&x.index((.., row..row + 1))))
+            .collect::<Result<Vec<_>>>()?;
+        let expected = concatenate(&one_row.iter().collect::<Vec<_>>(), 1)?;
+        let stable = {
+            let _guard = QuantizedRowStable::enter();
+            projection.forward(&x)?
+        };
+        assert!(stable.eq_values(&expected)?);
+
+        let mut differing = None;
+        'search: for rows in [4, 8, 12, 16] {
+            for seed in [9_u64, 11, 13] {
+                let dense = DenseLinear {
+                    weight: bf16_normal(&[256, 8192], seed)?,
+                };
+                let streams = bf16_normal(&[1, rows, 8192], seed + 100)?;
+                let one_row = (0..rows)
+                    .map(|row| dense.forward(&streams.index((.., row..row + 1))))
+                    .collect::<Result<Vec<_>>>()?;
+                let expected = concatenate(&one_row.iter().collect::<Vec<_>>(), 1)?;
+                let stock = dense.forward(&streams)?;
+                if !stock.eq_values(&expected)? {
+                    differing = Some((dense, streams, stock, expected));
+                    break 'search;
+                }
+            }
+        }
+        let Some((dense, streams, stock, expected)) = differing else {
+            panic!("no tested dense shape rounded its multi-row product unlike its one-row calls");
+        };
+        let guarded = {
+            let _guard = QuantizedRowStable::enter();
+            dense.forward(&streams)?
+        };
+        assert!(
+            guarded.eq_values(&stock)?,
+            "the quantized-only guard must leave the dense product as the stock multi-row call"
+        );
+        assert!(
+            !guarded.eq_values(&expected)?,
+            "the dense product must stay the stock one, not the row-stable one"
+        );
         Ok(())
     }
 

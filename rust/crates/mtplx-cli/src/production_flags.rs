@@ -470,6 +470,9 @@ impl ProductionFlags {
                     ("MTPLX_RS_FREE_QPRODUCT", "1"),
                     ("MTPLX_RS_QSA_ROWS_ATTEND", "1"),
                     ("MTPLX_RS_QSA_DENSE_VERIFY", "1"),
+                    ("MTPLX_RS_PRODUCTION_VERIFY", "1"),
+                    ("MTPLX_FUSED_HC_V3", "1"),
+                    ("MTPLX_RS_BLOCK_PREFILL_ALL", "1"),
                     ("MTPLX_QWEN4_HC_VERIFY_READ", "1"),
                     ("MTPLX_PLE_FAST_DECODE", "1"),
                     ("MTPLX_RS_PLE_PRODUCTION", "1"),
@@ -604,5 +607,66 @@ mod tests {
             "the parsed flag is published as canonical bytes"
         );
         assert_eq!(observed.1, Some("1".to_owned()));
+    }
+
+    /// The production profile asks for the port's production-faithful verify
+    /// scope, the one-row 8-bit hyper-connection read, and a block prefill
+    /// that includes the last prompt token, each unless the operator set it.
+    #[test]
+    fn turbo_profile_arms_the_production_verify_lanes() {
+        let keys = [
+            "MTPLX_RS_PROFILE",
+            "MTPLX_RS_FREE_QPRODUCT",
+            "MTPLX_RS_QSA_ROWS_ATTEND",
+            "MTPLX_RS_QSA_DENSE_VERIFY",
+            "MTPLX_RS_PRODUCTION_VERIFY",
+            "MTPLX_FUSED_HC_V3",
+            "MTPLX_RS_BLOCK_PREFILL_ALL",
+            "MTPLX_QWEN4_HC_VERIFY_READ",
+            "MTPLX_PLE_FAST_DECODE",
+            "MTPLX_RS_PLE_PRODUCTION",
+        ];
+        let previous: Vec<(&str, Option<std::ffi::OsString>)> = keys
+            .iter()
+            .map(|key| (*key, std::env::var_os(key)))
+            .collect();
+        // SAFETY: this test runs in the CLI test binary; it restores every
+        // variable it clears before asserting, as the memory-budget test does.
+        unsafe {
+            for key in keys {
+                std::env::remove_var(key);
+            }
+        }
+        let flags = ProductionFlags {
+            profile: Some("turbo".to_owned()),
+            ..ProductionFlags::default()
+        };
+        let applied = flags.apply_environment();
+        let observed: Vec<(&str, Option<String>)> = keys
+            .iter()
+            .map(|key| (*key, std::env::var(key).ok()))
+            .collect();
+        unsafe {
+            for (key, value) in &previous {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+        applied.expect("the turbo flags apply");
+        let value = |name: &str| {
+            observed
+                .iter()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value.clone())
+        };
+        for name in [
+            "MTPLX_RS_PRODUCTION_VERIFY",
+            "MTPLX_FUSED_HC_V3",
+            "MTPLX_RS_BLOCK_PREFILL_ALL",
+        ] {
+            assert_eq!(value(name).as_deref(), Some("1"), "{name}");
+        }
     }
 }

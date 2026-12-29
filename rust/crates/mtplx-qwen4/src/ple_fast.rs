@@ -72,7 +72,7 @@ pub(crate) struct PostGather {
 /// The GPU generation number in MLX's architecture name, or 0 when the name
 /// has none. Production's `device_threadgroup_cap` uses the same split
 /// between the 1024-thread M3 and newer and the 512-thread M1 and M2.
-fn gpu_generation() -> i32 {
+pub(crate) fn gpu_generation() -> i32 {
     let Some(architecture) = mtplx_mlx::gpu_architecture() else {
         return 0;
     };

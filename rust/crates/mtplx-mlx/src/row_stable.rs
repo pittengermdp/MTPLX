@@ -19,7 +19,9 @@ use mlx_rs::ops::indexing::IndexOp;
 use mlx_rs::ops::{QuantizedMatmulOptions, quantized_matmul};
 use mlx_rs::{Array, Dtype, transforms};
 
-use crate::linear::{QuantizedLinear, QuantizedRows, RowStable};
+use crate::linear::{
+    QuantizedLinear, QuantizedRowStable, QuantizedRows, RowStable, RowStableKernels,
+};
 use crate::{Error, Result};
 
 const QMV_HEADER: &str = include_str!("kernels/row_stable_qmv_header.metal");
@@ -570,7 +572,7 @@ fn qproduct_shape_wins(n: i32, k: i32, bits: i32, rows: i32, nax: bool) -> bool 
 ///
 /// Fails when MLX rejects the reshape or the kernel launch.
 pub(crate) fn free_qproduct(x: &Array, linear: &QuantizedLinear) -> Result<Option<Array>> {
-    if !*FREE_QPRODUCT_ON || RowStable::active() {
+    if !*FREE_QPRODUCT_ON || RowStable::active() || QuantizedRowStable::active() {
         return Ok(None);
     }
     let Some((&k, lead)) = x.shape().split_last() else {
@@ -607,8 +609,16 @@ pub(crate) fn free_qproduct(x: &Array, linear: &QuantizedLinear) -> Result<Optio
 /// Fails when MLX rejects the reshape, a kernel launch or a proof's reference
 /// call.
 pub(crate) fn quantized_rows(x: &Array, linear: &QuantizedLinear) -> Result<Option<Array>> {
-    let Some(kernels) = RowStable::kernels() else {
-        return Ok(None);
+    let kernels = match RowStable::kernels() {
+        Some(kernels) => kernels,
+        None => match QuantizedRowStable::kernels() {
+            Some(quantized) => RowStableKernels {
+                quantized,
+                dense: false,
+                attention: false,
+            },
+            None => return Ok(None),
+        },
     };
     let Some((&k, lead)) = x.shape().split_last() else {
         return Ok(None);

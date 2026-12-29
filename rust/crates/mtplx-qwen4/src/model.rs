@@ -1267,7 +1267,10 @@ impl Model {
     /// speaks for greedy rows.
     fn head_forward(&self, x: &Array) -> Result<Array> {
         let head = &self.lm_head;
-        if free_qproduct() && !mtplx_mlx::RowStable::active() {
+        if free_qproduct()
+            && !mtplx_mlx::RowStable::active()
+            && !mtplx_mlx::QuantizedRowStable::active()
+        {
             let shape = x.shape();
             let (&hidden, lead) = shape
                 .split_last()

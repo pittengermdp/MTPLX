@@ -82,11 +82,14 @@ impl Engine {
         chunk: Vec<i64>,
         cache: &mut Cache,
         taps: &mut Vec<Array>,
-    ) -> Result<()> {
-        let (_, chunk_taps) = self.model.forward_tapped(&[chunk], cache, None)?;
+        keep_logits: bool,
+    ) -> Result<Option<Array>> {
+        let (logits, chunk_taps) =
+            self.model
+                .forward_tapped(&[chunk], cache, keep_logits.then_some(1))?;
         cache.async_eval_with([&chunk_taps])?;
         taps.push(chunk_taps);
-        Ok(())
+        Ok(logits)
     }
 
     /// After the prompt but its last token is in the trunk (in chunks, as the
@@ -183,4 +186,14 @@ impl Engine {
             .block_observe(ring, &taps.index((.., ..keep)), position)?;
         Ok(())
     }
+}
+
+/// Whether a block lane prefills its whole prompt, including its last token,
+/// as production's block-drafter `prefill` does. A port-only switch until the
+/// block lane's prompt split is aligned everywhere.
+pub(crate) fn prefill_all() -> bool {
+    static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        crate::switch_set("MTPLX_RS_BLOCK_PREFILL_ALL").unwrap_or(false)
+    });
+    *ENABLED
 }

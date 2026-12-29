@@ -19,6 +19,7 @@ mod gdn_step;
 pub mod glue;
 pub mod gqa_verify;
 pub mod hc_q8;
+mod hc_v3;
 pub mod hyper;
 pub mod kv_int8;
 pub mod launch_ahead;

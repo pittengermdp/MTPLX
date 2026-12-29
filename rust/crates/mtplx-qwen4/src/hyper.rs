@@ -15,6 +15,7 @@ use mtplx_mlx::{DenseLinear, Inject, scalar_like, silu};
 use crate::fused::Fused;
 use crate::glue::{Projections, hc_write};
 use crate::hc_q8::{self, Pending};
+use crate::hc_v3;
 use crate::stream_read::StreamRead;
 use crate::weights::Weights;
 use crate::wide_read::WideRead;
@@ -62,6 +63,9 @@ pub struct GatedResidual {
     /// S-Mode's 8-bit verify read ([`crate::hc_q8`]): the pack, built at load
     /// when asked for and the module's sizes and dtype allow it.
     q8: Option<hc_q8::Pack>,
+    /// Production's 8-bit one-row read v3 ([`crate::hc_v3`]): the pack, built
+    /// at load when `MTPLX_FUSED_HC_V3` is on and the module's sizes allow it.
+    v3: Option<hc_v3::Pack>,
     /// The read in three launches ([`crate::stream_read`]), under the glue.
     three: Option<StreamRead>,
     /// A prompt chunk's read in three launches ([`crate::wide_read`]), under the glue.
@@ -188,6 +192,12 @@ impl GatedResidual {
         } else {
             None
         };
+        let v3 = match inject.as_ref() {
+            Some(inject) => {
+                hc_v3::Pack::prepare(&down.weight, &inject.weight, &up.weight, hc_count)?
+            }
+            None => None,
+        };
         let heads: Vec<DenseLinear> = std::iter::once(down).chain(inject).collect();
         let exact_quarter = |a: &Array| matches!(a.dtype(), Dtype::Bfloat16 | Dtype::Float32);
         let fold = glue
@@ -237,6 +247,7 @@ impl GatedResidual {
             hc_scale,
             hidden,
             q8,
+            v3,
             three,
             wide,
         })
@@ -303,6 +314,16 @@ impl GatedResidual {
                 "read on a mixer without inject".into(),
             ));
         }
+        if let Some(v3) = &self.v3
+            && let Some(out) = hc_v3::read(&streams, &self.norm.weight, v3)?
+        {
+            return Ok(Read {
+                mixed: out.mixed,
+                streams,
+                inject: out.inject,
+                gate: Gate::Doubled,
+            });
+        }
         if let Some(three) = self.three_launches(&streams) {
             return Self::short_read(three, streams, None);
         }
@@ -347,6 +368,23 @@ impl GatedResidual {
     ///
     /// As [`GatedResidual::read`].
     pub fn read_after(&self, writer: &Self, previous: &Read, block: &Array) -> Result<Read> {
+        if self.folds(previous, block)
+            && let Some(v3) = &self.v3
+            && let Some(out) = hc_v3::read_pending(
+                &previous.streams,
+                &self.norm.weight,
+                v3,
+                block,
+                &previous.inject,
+            )?
+        {
+            return Ok(Read {
+                mixed: out.mixed,
+                streams: out.written,
+                inject: out.inject,
+                gate: Gate::Doubled,
+            });
+        }
         if self.folds(previous, block)
             && let Some(three) = self.three_launches(&previous.streams)
         {
@@ -552,6 +590,9 @@ impl GatedResidual {
             arrays.extend(
                 [&q8.w1_q, &q8.w1_s, &q8.w1_b, &q8.w2_q, &q8.w2_s, &q8.w2_b].map(Clone::clone),
             );
+        }
+        if let Some(v3) = &self.v3 {
+            arrays.extend(v3.arrays().map(Clone::clone));
         }
         Ok(arrays)
     }

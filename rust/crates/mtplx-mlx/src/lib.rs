@@ -27,8 +27,8 @@ mod safetensors;
 pub mod wide_rows;
 
 pub use linear::{
-    DenseLinear, Lut4Half, Lut4Switch, QuantizedLinear, QuantizedRows, QuantizedSwitch, RowStable,
-    RowStableKernels,
+    DenseLinear, Lut4Half, Lut4Switch, QuantizedLinear, QuantizedRowStable, QuantizedRows,
+    QuantizedSwitch, RowStable, RowStableKernels,
 };
 pub use lut4::{RoutePlan, ScheduleShare};
 pub use moe_grouped::{FusedExperts, GroupedMoe, Inject};

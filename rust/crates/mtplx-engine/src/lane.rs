@@ -198,6 +198,9 @@ enum Path {
         cache: Cache,
         ring: DraftRing,
         taps: Vec<Array>,
+        /// The last prompt row's logits when the whole prompt was prefilled;
+        /// `None` when the last prompt token still runs alone.
+        first_logits: Option<Array>,
         anchor: i64,
         /// The sampled round's request sampler; none drafts greedily.
         sampler: Option<Sampler>,
@@ -660,6 +663,7 @@ impl Engine {
                     cache,
                     ring,
                     taps: Vec::new(),
+                    first_logits: None,
                     anchor: 0,
                     sampler,
                     draft_temperature,
@@ -764,7 +768,15 @@ impl Engine {
         if let Path::Score { .. } = lane.path {
             return self.score_step(lane, observe);
         }
-        let body = lane.prompt.len() - 1;
+        let total = lane.prompt.len();
+        let block_all = matches!(lane.path, Path::Block { .. })
+            && lane.prefilled == 0
+            && crate::block::prefill_all();
+        let body = if block_all {
+            total
+        } else {
+            total.saturating_sub(1)
+        };
         if lane.prefilled < body {
             let width = self.prefill_width();
             // A small final remainder merges into the chunk before it, if the headroom fits.
@@ -794,7 +806,18 @@ impl Engine {
                 Path::Mtp {
                     round, body_hidden, ..
                 } => self.mtp_prefill_chunk(chunk, round, body_hidden, observe)?,
-                Path::Block { cache, taps, .. } => self.block_prefill_chunk(chunk, cache, taps)?,
+                Path::Block {
+                    cache,
+                    taps,
+                    first_logits,
+                    ..
+                } => {
+                    let keep = block_all && end == total;
+                    let logits = self.block_prefill_chunk(chunk, cache, taps, keep)?;
+                    if keep {
+                        *first_logits = logits;
+                    }
+                }
                 Path::Score { .. } => return Err(Error::Request("a scoring lane".into())),
             }
             drop(w4a8);
@@ -1048,6 +1071,7 @@ impl Engine {
             cache,
             ring,
             taps,
+            first_logits,
             anchor,
             sampler,
             ..
@@ -1055,8 +1079,21 @@ impl Engine {
         else {
             return Err(Error::Request("not a block lane".into()));
         };
-        let (mut token, first_logits) =
-            self.block_prefill_finish(last, cache, ring, std::mem::take(taps))?;
+        let (mut token, first_logits) = if let Some(first_logits) = first_logits.take() {
+            let taps = concatenate(&taps.iter().collect::<Vec<&Array>>(), 1)?;
+            let start = ring.end();
+            self.model.block_observe(ring, &taps, start)?;
+            let first = argmax_axis(&first_logits, -1, None)?;
+            cache.async_eval_with([&first].into_iter().chain(ring.arrays()))?;
+            first.eval()?;
+            let first = host_ids(&first)
+                .first()
+                .copied()
+                .ok_or_else(|| Error::Request("no first token".into()))?;
+            (first, first_logits)
+        } else {
+            self.block_prefill_finish(last, cache, ring, std::mem::take(taps))?
+        };
         if let Some(sampler) = sampler.as_mut() {
             // The round's anchor comes from the request's own distribution,
             // not from the argmax, or the chain would be seeded with a token

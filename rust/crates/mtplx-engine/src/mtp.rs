@@ -23,7 +23,7 @@ use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::concatenate;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis};
 use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
-use mtplx_mlx::{QuantizedRows, RowStable, RowStableKernels, narrow};
+use mtplx_mlx::{QuantizedRowStable, QuantizedRows, RowStable, RowStableKernels, narrow};
 use serde::{Deserialize, Serialize};
 
 use mtplx_qwen4::{Cache, DraftRow, FreeRows, MtpCache};
@@ -502,9 +502,43 @@ pub(crate) fn row_laws(
 /// [`row_stable_kernels`]. Greedy verifies only, as in Python: see
 /// [`VerifyRows`] for a sampled one.
 pub(crate) fn row_stable_verify() -> Option<RowStable> {
+    row_stable_verify_enabled().then(|| RowStable::enter_with(row_stable_kernels()))
+}
+
+/// Whether Python's `MTPLX_ROW_STABLE_GREEDY_VERIFY` switch is on, the
+/// quantized-projection row-stability of greedy verify forwards.
+pub(crate) fn row_stable_verify_enabled() -> bool {
     static ENABLED: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| crate::switch_on("MTPLX_ROW_STABLE_GREEDY_VERIFY"));
-    ENABLED.then(|| RowStable::enter_with(row_stable_kernels()))
+    *ENABLED
+}
+
+/// Whether greedy verify rounds use production Python's row stability scope:
+/// quantized projections row-stable, every other lane on free rows.
+///
+/// `--profile turbo` sets this, because production's served profile runs its
+/// greedy verify with `row_stable_verify`, whose hook covers
+/// `mx.quantized_matmul` only. The port's full [`RowStable`] mode remains for
+/// non-production profiles and for experiments that ask for it explicitly.
+pub(crate) fn production_verify_enabled() -> bool {
+    static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        crate::switch_set("MTPLX_RS_PRODUCTION_VERIFY").unwrap_or(false)
+    });
+    *ENABLED
+}
+
+/// The quantized kernel form production's greedy verify takes: Python's
+/// `MTPLX_ROW_STABLE_QPRODUCT` picks `qproduct` for 2 to 16 rows, and `qmv`
+/// otherwise.
+fn row_stable_quantized() -> QuantizedRows {
+    static ROWS: std::sync::LazyLock<QuantizedRows> = std::sync::LazyLock::new(|| {
+        if crate::switch_on("MTPLX_ROW_STABLE_QPRODUCT") {
+            QuantizedRows::Qproduct
+        } else {
+            QuantizedRows::Qmv
+        }
+    });
+    *ROWS
 }
 
 /// How a verify computes its rows.
@@ -516,8 +550,14 @@ pub(crate) enum VerifyRows {
     Free,
 }
 
-/// The guards of a verify's rows, one of them at most.
-pub(crate) type HeldRows = (Option<RowStable>, Option<FreeRows>);
+/// The guards of a verify's rows. A production greedy round holds free rows
+/// with quantized-only row stability; the port's identity mode holds the
+/// full [`RowStable`]; a sampled round holds free rows alone.
+pub(crate) struct HeldRows {
+    _stable: Option<RowStable>,
+    _quantized: Option<QuantizedRowStable>,
+    _free: Option<FreeRows>,
+}
 
 impl VerifyRows {
     /// Hold the mode until the guards drop. `MTPLX_ROW_STABLE_SAMPLED_VERIFY=1` gives a sampled round its one-row
@@ -526,9 +566,37 @@ impl VerifyRows {
         static HELD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
             crate::switch_set("MTPLX_ROW_STABLE_SAMPLED_VERIFY").unwrap_or(false)
         });
+        if production_verify_enabled() {
+            return match self {
+                Self::Free if !*HELD => HeldRows {
+                    _stable: None,
+                    _quantized: None,
+                    _free: Some(FreeRows::enter()),
+                },
+                Self::OneRow => HeldRows {
+                    _stable: None,
+                    _quantized: row_stable_verify_enabled()
+                        .then(|| QuantizedRowStable::enter_with(row_stable_quantized())),
+                    _free: Some(FreeRows::enter()),
+                },
+                Self::Free => HeldRows {
+                    _stable: row_stable_verify(),
+                    _quantized: None,
+                    _free: None,
+                },
+            };
+        }
         match self {
-            Self::Free if !*HELD => (None, Some(FreeRows::enter())),
-            Self::OneRow | Self::Free => (row_stable_verify(), None),
+            Self::Free if !*HELD => HeldRows {
+                _stable: None,
+                _quantized: None,
+                _free: Some(FreeRows::enter()),
+            },
+            Self::OneRow | Self::Free => HeldRows {
+                _stable: row_stable_verify(),
+                _quantized: None,
+                _free: None,
+            },
         }
     }
 }
