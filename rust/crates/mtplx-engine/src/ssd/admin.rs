@@ -173,6 +173,7 @@ mod tests {
             &SsdOptions {
                 dir: dir.clone(),
                 write_only: false,
+                min_prefix_tokens: 512,
             },
             8 << 30,
         )

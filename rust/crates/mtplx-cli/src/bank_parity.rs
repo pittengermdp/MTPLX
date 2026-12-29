@@ -683,6 +683,7 @@ fn ssd_options(dir: Option<&Path>) -> Result<Option<SsdOptions>> {
     Ok(Some(SsdOptions {
         dir: dir.to_path_buf(),
         write_only: false,
+        min_prefix_tokens: 0,
     }))
 }
 

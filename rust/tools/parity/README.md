@@ -3636,8 +3636,8 @@ tests (165) pass.
 
 Still open in this area: the SSD tier still defaults to
 `~/.mtplx/rust-session-bank` with the port's store format, so live
-`~/.mtplx/session-bank` entries are not reused; the reported 512-token
-minimum prefix is not yet enforced by the port's store; and the full memory
+`~/.mtplx/session-bank` entries are not reused; the 512-token minimum prefix
+was not enforced until batch 6; and the full memory
 plan, guard, pressure and admission arithmetic described in the batch-1
 ledger remain unported.
 
@@ -3689,3 +3689,28 @@ also a different algorithm from Python's Class-B `MTPLX_GQA_PACKED_SDPA`
 packed kernel; that production lane remains a port target. Leave the
 switched bit-exact lane off until a quiet A/B or the production packed
 kernel is ported.
+
+### Production parity, batch 6: the SSD tier's minimum prefix (2026-12-28)
+
+Python's cold tier skips an entry whose token count is below
+`ssd_session_cache_min_prefix_tokens` before writing it, counts that as
+`skipped_too_short`, and reports the tier's actual threshold. The Rust tier
+did none of the three: it wrote every entry and only reported the environment
+value as 512 in settings.
+
+`SsdOptions` now carries the threshold, read from
+`MTPLX_RS_SSD_MIN_PREFIX_TOKENS` with Python's 512 default. Staging refuses a
+short entry before materializing any array, increments
+`SsdStats::skipped_short`, and reports `min_prefix_tokens`. The settings view
+reads that actual tier value, and `/admin/cache/ssd` carries both
+`skipped_too_short` and `min_prefix_tokens` with Python's names. The engine
+SSD test covers 512 accepted and 511/1 refused with the counter at two; the
+CLI suite (165), the engine SSD tests (2) and the server contract suite (7 of
+7) pass.
+
+Still open: the SSD store is still the port's JSON-manifest/content-addressed
+format under `~/.mtplx/rust-session-bank`, not Python's SQLite-manifest
+format under `~/.mtplx/session-bank`, so existing Python entries are not
+reused. The threshold is enforced on the tier's own writes; Python's separate
+short-prompt prefix-commit admission for plain chat (tools off, prompt below
+the minimum) is not yet mirrored.

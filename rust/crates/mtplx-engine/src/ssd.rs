@@ -31,6 +31,8 @@ use crate::{Engine, Error, Result};
 /// Rows of a token-axis block on disk: consecutive turns share every block
 /// below their common prefix.
 const BLOCK_ROWS: usize = 256;
+/// Python's default `ssd_session_cache_min_prefix_tokens`.
+const DEFAULT_MIN_PREFIX_TOKENS: usize = 512;
 
 /// How the engine uses the SSD tier.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,15 +41,30 @@ pub struct SsdOptions {
     pub dir: PathBuf,
     /// Write entries but never restore from them (`write-only`).
     pub write_only: bool,
+    /// Entries with fewer tokens than this are not written, Python's
+    /// `ssd_session_cache_min_prefix_tokens` (`skipped_too_short`).
+    pub min_prefix_tokens: usize,
 }
 
 impl SsdOptions {
+    /// `MTPLX_RS_SSD_MIN_PREFIX_TOKENS` when it names a positive count, else
+    /// Python's 512.
+    #[must_use]
+    pub fn min_prefix_tokens_from_env() -> usize {
+        std::env::var("MTPLX_RS_SSD_MIN_PREFIX_TOKENS")
+            .ok()
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .filter(|&tokens| tokens > 0)
+            .unwrap_or(DEFAULT_MIN_PREFIX_TOKENS)
+    }
+
     /// `~/.mtplx/rust-session-bank`, restoring and writing.
     #[must_use]
     pub fn default_dir() -> Option<Self> {
         StoreConfig::default_dir().map(|dir| Self {
             dir,
             write_only: false,
+            min_prefix_tokens: Self::min_prefix_tokens_from_env(),
         })
     }
 }
@@ -69,6 +86,11 @@ pub struct SsdStats {
     pub written: u64,
     /// Entries the writer dropped (queue, backlog or hourly budget).
     pub dropped: u64,
+    /// Entries skipped before staging because they hold fewer tokens than
+    /// [`SsdStats::min_prefix_tokens`] (Python's `skipped_too_short`).
+    pub skipped_short: u64,
+    /// The tier's minimum stored token count.
+    pub min_prefix_tokens: usize,
     /// Writes that failed.
     pub failed: u64,
     /// Lookups the store served.
@@ -114,10 +136,12 @@ pub(crate) struct Cold {
     store_stats: Arc<Mutex<StoreStats>>,
     writer: Writer<SsdJob>,
     write_only: bool,
+    min_prefix_tokens: usize,
     /// RAM entries to write, oldest first; one per session.
     pending: VecDeque<(EntryId, Option<String>)>,
     staging: Option<Staging>,
     staged: u64,
+    skipped_short: u64,
     hits: u64,
     busy_skips: u64,
     last_error: Option<String>,
@@ -155,9 +179,11 @@ impl Cold {
             store_stats,
             writer,
             write_only: options.write_only,
+            min_prefix_tokens: options.min_prefix_tokens,
             pending: VecDeque::new(),
             staging: None,
             staged: 0,
+            skipped_short: 0,
             hits: 0,
             busy_skips: 0,
             last_error: None,
@@ -197,6 +223,9 @@ impl Cold {
                 let Some((info, payload)) = entry(id) else {
                     continue;
                 };
+                if self.skip_too_short(info.tokens.len()) {
+                    continue;
+                }
                 match staged_arrays(engine, info, payload) {
                     Ok(todo) => {
                         self.staging = Some(Staging {
@@ -245,6 +274,17 @@ impl Cold {
                 tensors: staging.done,
                 bytes: staging.bytes,
             });
+        }
+    }
+
+    /// Count and skip an entry shorter than the tier's minimum prefix;
+    /// Python's `put_entry` refuses it as `skipped_too_short` before writing.
+    fn skip_too_short(&mut self, tokens: usize) -> bool {
+        if tokens < self.min_prefix_tokens {
+            self.skipped_short += 1;
+            true
+        } else {
+            false
         }
     }
 
@@ -312,6 +352,8 @@ impl Cold {
             staged: self.staged,
             written: writer.written,
             dropped: writer.dropped,
+            skipped_short: self.skipped_short,
+            min_prefix_tokens: self.min_prefix_tokens,
             failed: writer.failed,
             hits: self.hits,
             busy_skips: self.busy_skips,
@@ -560,6 +602,30 @@ mod tests {
             array.dtype()
         );
         array_of(&tensor).expect("array")
+    }
+
+    #[test]
+    fn short_entries_are_skipped_and_counted() {
+        let dir = std::env::temp_dir().join(format!(
+            "mtplx-engine-ssd-min-prefix-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let options = SsdOptions {
+            dir: dir.clone(),
+            write_only: false,
+            min_prefix_tokens: 512,
+        };
+        let mut cold = Cold::open(&options, 8 << 30).expect("the SSD tier opens");
+        assert!(!cold.skip_too_short(512));
+        assert_eq!(cold.stats().skipped_short, 0);
+        assert!(cold.skip_too_short(511));
+        assert!(cold.skip_too_short(1));
+        let stats = cold.stats();
+        assert_eq!(stats.skipped_short, 2);
+        assert_eq!(stats.min_prefix_tokens, 512);
+        drop(cold);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

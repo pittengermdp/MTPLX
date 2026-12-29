@@ -263,6 +263,7 @@ fn ssd_options(mode: SsdMode, dir: Option<PathBuf>) -> Result<Option<mtplx_engin
     Ok(Some(mtplx_engine::SsdOptions {
         dir,
         write_only: mode == SsdMode::WriteOnly,
+        min_prefix_tokens: mtplx_engine::SsdOptions::min_prefix_tokens_from_env(),
     }))
 }
 

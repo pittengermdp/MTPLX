@@ -534,10 +534,19 @@ fn put_caches(out: &mut Map<String, Value>, state: &AppState) {
     let dir = ssd.map_or(DEFAULT_SSD_DIR, |(dir, _)| dir);
     put(out, "ssd_session_cache_dir", json!(dir));
     put(out, "ssd_session_cache_max_size", json!("auto"));
-    let min_prefix = std::env::var("MTPLX_RS_SSD_MIN_PREFIX_TOKENS")
-        .ok()
-        .and_then(|value| value.trim().parse::<usize>().ok())
-        .unwrap_or(DEFAULT_SSD_MIN_PREFIX_TOKENS);
+    let min_prefix = status
+        .session_bank
+        .as_ref()
+        .and_then(|bank| bank.ssd.as_ref())
+        .map_or_else(
+            || {
+                std::env::var("MTPLX_RS_SSD_MIN_PREFIX_TOKENS")
+                    .ok()
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(DEFAULT_SSD_MIN_PREFIX_TOKENS)
+            },
+            |stats| stats.min_prefix_tokens,
+        );
     put(
         out,
         "ssd_session_cache_min_prefix_tokens",

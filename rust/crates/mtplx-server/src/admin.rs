@@ -152,6 +152,8 @@ fn ssd_object(stats: &SsdStats, report: &BankReport, ssd: Option<&SsdDescription
         "writes_completed": stats.written,
         "write_failures": stats.failed,
         "writes_dropped": stats.dropped,
+        "skipped_too_short": stats.skipped_short,
+        "min_prefix_tokens": stats.min_prefix_tokens,
         "restore_hits": stats.hits,
         "busy_skips": stats.busy_skips,
         "writer_queue_depth": stats.pending,
