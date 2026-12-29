@@ -671,6 +671,9 @@ pub(crate) fn memory_plan_typed(state: &AppState) -> mtplx_engine::memory_plan::
     use mtplx_engine::memory_plan::{PackPlanOptions, plan_pack, sparse_prefill_enabled};
 
     let status = state.backend.status();
+    if let Some(plan) = status.memory_plan.clone() {
+        return plan;
+    }
     let caps = status.memory_caps.as_ref();
     let total_ram_bytes = caps
         .map(|caps| caps.total_ram_bytes)

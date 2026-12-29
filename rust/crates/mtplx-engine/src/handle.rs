@@ -182,6 +182,9 @@ pub struct EngineStatus {
     /// Live parameter bytes of the loaded block drafter, weights only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_drafter_resident_bytes: Option<u64>,
+    /// The machine-aware memory plan this engine started with.
+    #[serde(skip)]
+    pub memory_plan: Option<crate::memory_plan::MemoryPlan>,
     /// The active generation mode the settings select.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation_mode: Option<String>,
@@ -614,6 +617,7 @@ impl EngineHandle {
             mtp_depth: None,
             block_width: None,
             block_drafter_resident_bytes: None,
+            memory_plan: None,
             generation_mode: None,
             adaptive_block_width: false,
             sampled_speculation: false,
@@ -843,6 +847,7 @@ fn run(
             wired_limit_bytes: None,
         },
     );
+    update(status, |s| s.memory_plan = Some(plan.clone()));
     let mut serving = Serving::new(&engine, config, status);
     if bank.enabled {
         serving.bank = Some(bank.bank(

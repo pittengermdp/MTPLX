@@ -966,6 +966,13 @@ mod tests {
         assert_eq!(plan.headroom_bytes, 8_703_307_151);
         assert!(!plan.tight_machine);
         assert!(plan.notes.is_empty());
+        let json = serde_json::to_value(&plan).expect("serializes");
+        let object = json.as_object().expect("an object");
+        assert_eq!(object.len(), 33);
+        assert_eq!(json["block_drafter_bytes"], 488_131_072_u64);
+        assert!(json.get("usable_source").is_none());
+        assert!(json.get("attention_kv_copy_bytes_per_token").is_none());
+        assert!(json.get("coarse_draft_vocab_bytes").is_none());
     }
 
     #[test]
