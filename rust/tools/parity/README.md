@@ -4586,3 +4586,169 @@ a safe switch is memory admission + 262K validation, then quality parity
 needed, and finally the operational cutover with a fresh full workspace test
 run. The `nax_q4_matmul` item in the preceding batch is closed by this batch;
 the draft-only nature of that lane is unchanged.
+
+> This batch supersedes the open items at the end of the preceding batch
+> wherever it lands them; the open list below is the current one.
+
+### Production transition wave: admission, request surface, draft parity, long context, replay, GDN, bank, AIME and cutover (2026-12-29)
+
+This batch implements the remaining production-transition workstreams in
+parallel and records what is still open. Each workstream was built and tested
+independently, then integrated; the full test matrix is below.
+
+**Memory admission.** Python's in-generation admission stack is now ported:
+engine-side growth/scratch/QSA/answer-room pricing, the reclamation ladder,
+`PrefillGuard` state machine, queued and postcommit abort verdicts,
+`allow_swap` bypass and prompt-scoring admission
+(`mtplx-engine/src/admission.rs`, `mtplx-server/src/admission/{stack,live}.rs`).
+It is wired into chat/completions (including Responses and Messages through
+`chat::start`), clamps the answer token cap, carries the chosen prefill width,
+and the engine checks queued requests and per-chunk prefill guards before
+scheduler steps, mapping trips to structured 507s (`failure.rs`). Tests:
+engine `admission::` 25 passed, server `admission::` 23 passed, `failure::` 10
+passed, chat route tests 8 passed, contract 10 passed. Remaining: the guard
+progress callback is not wired, streaming-company wait is a bounded synchronous
+poll, and several bank reclamation moves (queued persistence, move-to-SSD,
+whole-conversation/idle-vision release) remain approximations of Python's
+ladder.
+
+**Agent request contracts and constrained decoding.** The live default agent
+policy is ported in `agent_policy.rs`: no-tools direct-reply contract,
+post-tool answer contract, simple-chitchat history dropping, aborted-turn
+removal, OpenCode preamble stripping, user-retry pollution canonicalization,
+and deferred-tool filtering. A 40-shape fixture generated from the Python
+overlay matches post-policy messages, prompt tools, flags and Qwen4 prompt
+token IDs exactly. `response_format` is now enforced by a real constrained
+decoder (`mtplx-api/src/constrained.rs`, `mtplx-engine/src/constrained.rs`):
+`json_object` and a practical `json_schema` subset, per-token ByteLevel masks,
+sampler integration, and Qwen `<think>` prelude handling. Constrained requests
+are pinned to the one-token AR lane so speculation cannot bypass masks; MTP and
+block speculation remain unconstrained-bypassed by design. Tests: API 123
+passed, engine constrained 13 + sampling 10 passed. Remaining: schema subset
+limits (no `anyOf`/numeric bounds/patterns/recursive refs), no constrained
+speculative lanes, `response_format + logprobs` is a clear 400, and legacy
+opt-in agent compaction/steering is not ported.
+
+**Draft-width policy, draft-head flags and receipts.** `--draft-lm-head-bits`,
+`--draft-lm-head-group-size` and `--draft-lm-head-mode` are wired into actual
+head selection (4/8-bit, g64, affine) and unsupported layouts are refused.
+Turbo defaults to production FRSPEC (builtin 64k, 4-bit), fixed width 8 for
+greedy with the existing sampled depth controller armed (candidates [4, 8]);
+`adaptive_block_width` remains an explicit pin. `/health`, engine status and
+settings now carry `draft_lm_head`, identity, formats, norm repairs, candidates
+and last verify widths. Tests: qwen4 draft 14 passed (2 ignored),
+production-pack ignored digest tests passed, CLI production flags 6 passed, CLI
+172 passed, engine handle 15 passed, server settings 6 and info 9 passed.
+Remaining: the port's identity digest uses its own byte convention (not live
+Python's `dc350fd786120c26`), and only the 4/8-bit affine layouts are served.
+
+**Shared-expert fusion and autumn parity.** The autumn divergence was traced to
+Python's `MTPLX_FUSED_GATE_UP=1` shared-expert layout: MLX's affine
+`quantized_matmul` is width-dependent for rows 33..512, so Python's fused
+1,024-row shared gate+up projection rounds differently from the port's two
+512-row projections. `SparseMoe::load` now fuses the shared gate/up into one
+1,024-row projection with the router kept separate, matching Python's
+`_FusedGateUpMLP` and width boundaries. On the 12:19 probe binary
+`/tmp/mtplx-rs-answer-parity-1219`, served Rust turbo matched Python exactly
+on ocean, arithmetic and the 35-token autumn prompt; `rs_block_all`
+(whole-prompt prefill) broke ocean/autumn, so the split is retained. That
+binary was built two minutes **before** the final `moe.rs` edit, so the
+current 12:48 binary (`a881a50f…`) regression run of `rs_turbo_block` and the
+`rs_block_fused_off` switch-gating arm are recorded in the answer-parity
+report. Fixture `fused-gateup-prefill-ref.json` and 14 `moe::tests` pin the
+width boundaries. The 3,523-token prompt was narrowed to Python's fused
+routed prefill path (not the shared expert or the port's bit-inert
+pairing/fold), and AR's leading candidate is the fused one-row GDN step now
+ported; both still await current-binary confirmation. See
+`results/answer-parity-20261229.md` for per-arm results and binary provenance.
+
+**Long-context wide prefill and V3 QSA.** Production's wide-prefill policy is
+ported in `mtplx-bank/src/spans.rs` and engine `Engine::wide_prefill`: profile
+`turbo` grants 4,096-row chunks for prompts over 2,048 with a memory-aware
+itemized bill, and cold block lanes receiving a wide grant prefill the whole
+prompt; `--prefill-chunk-tokens` still pins a width. `MTPLX_V3_QSA_INDEX` is
+now recognized (default on) and V3 rows-gather token lists use ascending block
+order; four V3 fixture cases pin block sets against the FP32 oracle and
+`row_tokens`/`dense_mask` digests. Tests: bank spans 16 passed, qwen4 V3 4
+passed, engine wide grant 1 passed. Remaining: full V3 Metal score/top-k
+kernels are not ported (Rust uses its eager/oracle selection), wide-request
+checkpoints still use the base width for restore, and a 262,144-token served
+validation has not run.
+
+**Native replay executor.** `mtplx-replay` now supports uniquely-owned donated
+inputs and output aliasing, clobber-aware site proof/fallback, native
+submit/collect/give-up/in-flight APIs and stats, and a preferred native path.
+The fixed-capacity dense verify bank was raised from 256 to the production
+1,024-row bucket, greedy block verify is admitted under whole-verify +
+production verify, and whole-verify `Kind` includes quantized row-stability.
+Tests: replay builder 13 and replay 13 passed. Remaining: no measured served
+win yet; rows-gather fixed bank, a block-drafter propose site and async
+cross-round submit/collect pipelining are not implemented, and the lane stays
+off by default.
+
+**Compiled GDN.** Actual shaped `mx.compile` whole-run compilation is
+implemented (`qwen4/src/compiled_gdn.rs`): maximal contiguous non-PLE linear
+runs (Qwen4: 11 runs/29 layers; Flash-Next: 13/35), Python env aliases at load,
+S/B/capture envelope, first-call bit-exact proof and eager fallback, and a
+report. It proved bit-exact on real 4-layer Qwen4 slices (including capture,
+S=4, B=2, HC v3 on). The lane is off by default; no full-pack served benchmark
+has been recorded, so it remains opt-in rather than a production default.
+Tests: 6 compiled-GDN tests passed, 2 ignored real-pack tests.
+
+**Fused one-row GDN decode.** Python's `gdn_step_fused` one-row decode kernel
+is ported (`gdn_step_fused.rs` + `gdn_step_fused/step.metal`) and served at
+S=1/B=1 when a state exists and capture is off, matching Python's production
+AR lane. `gdn_step_fused` fixture/test passes and the existing GDN tests (16)
+pass. This is a candidate for the remaining AR continuation divergence; the
+served AR attribution is still being recorded.
+
+**Session-bank SSD migration.** `mtplx-bank/src/python` reads and validates
+Python's `manifest.sqlite` + `payload.json` + blobs format 3, converts Qwen4
+checkpoints/rings/MTP history into Rust's store, and ships
+`mtplx-python-import` plus a migration runbook. A read-only dry run of the live
+101 GB store validates 106/108 entries (two windowed MTP heads skipped; 0
+invalid); a 725-token live entry imported and round-tripped. The short-prompt
+prompt-prefix-commit admission rule is implemented in `mtplx-bank/src/admission`
+and engine `ssd.rs`. Tests: bank 88 unit + 14 importer tests passed, engine SSD
+4 passed. Remaining: not route-wired (handle.rs still keeps only its existing
+policy), windowed MTP heads/draft rings cannot be represented, and no
+model-backed restore test has run.
+
+**AIME server endpoints and diagnostics.** Nine AIME routes are registered
+(`start`, `active`, `history`, `{run_id}`, `pause`, `resume`, `skip`, `cancel`,
+`stream`) with a state machine, JSONL persistence under
+`~/.mtplx/benchmarks/aime`, SSE replay/keep-alive and in-process runner.
+`/health`, `/snapshot` and `/metrics` now publish partial runtime receipts,
+round counters, the Rust profile env subset, `ngram_prewarm` as lazy mmap,
+vLLM/paged fields, smart-fan flattening, AIME env fields and truthful
+capability/diagnostic blocks. Tests: AIME 12, diagnostics 9, new info/route
+tests passed; full server lib 250 passed. Remaining: no process isolation or
+parent-runtime release, no C6 native counters, profile_env is a subset, and
+paged KV/startup ngram prewarm are not implemented.
+
+**Operational cutover.** `rust/deploy/com.mtplx.rust-serve.plist.template`
+contains the full production launch line for a Rust service (port 8003, turbo,
+both drafters, SSDs, sampler/reasoning/tool settings) and
+`rust/deploy/README.md` documents rehearsal, verification and rollback.
+`mtplx-rs status/stop` discovery now probes 8003 alongside 8091/8000/18083/18085.
+Tests: CLI 172 passed, discovery 10 and stop 15 passed. The live Python plist
+and store were not modified.
+
+**Integrated verification.** `cargo check --locked --workspace --all-targets`
+passes; `mtplx-mlx` 103 passed (1 ignored); `mtplx-api` 123; `mtplx-engine`
+168 passed (12 ignored); `mtplx-server` 250 + contract 10; `mtplx-bank` 88 + 14
+importer; `mtplx-replay` 13 + 13; `mtplx-cli` 172; `mtplx-qwen4` 245 passed
+with the same 9 pre-existing MLX `utils.h` Metal-source failures (15 ignored).
+The shared release binary builds from this tree.
+
+**Still open / residual.** 262,144-token served validation; full V3 QSA kernel
+port and wide-request bank/restore grid; long-prompt parity (attributed to
+Python's fused routed prefill/tile-fold geometry and HC prefill NAX, with the
+WY-NAX verdict pending) and AR parity (fused one-row GDN step ported and
+served; fused in-proj/conv-norm sub-lanes and the context-dependent grouped
+MoE gate table remain unported); current-binary confirmation of the autumn
+shared-fusion result; opt-in compiled GDN and native replay full-pack
+performance; AIME process isolation; session-bank route wiring and
+windowed-head/ring support; admission's guard progress callback and some bank
+reclamation moves; draft-head cross-language identity; and the non-default
+specialized lanes (S-Mode, paged-KV, MTP cohorts, non-serial batching).
