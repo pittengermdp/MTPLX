@@ -4710,12 +4710,19 @@ answer (`rs_ar_gdn_step_off` restores "edge of sight"), but AR still does not
 reach Python's 32-token "horizon" (autumn 45 against Python's 43). Fold is
 inert for AR too (`py_ar_fold_off` keeps "horizon"; `rs_ar_fold_on` equals
 turbo), and GDN/attention glue-off are inert. The leading unported AR lanes
-are Python's fused GDN input projection (`MTPLX_FUSED_GDN_INPROJ`; Python
-`INPROJ=0` moves to "edge of every map"), fused QSA QKV (`MTPLX_FUSED_QSA_QKV`;
-Python `=0` moves to 23 tokens "edge of every map ever drawn"), and fused GDN
-conv-norm; PLE production bits (`rs_ar_ple_prod_off` moves Rust to 21 tokens),
-MoE pairing/coalesced and the context-dependent grouped-MoE gate table are
-additional candidates. Porting the GDN in-proj is the next step.
+are fused QSA QKV (`MTPLX_FUSED_QSA_QKV`; Python `=0` moves to 23 tokens "edge
+of every map ever drawn"), fused GDN conv-norm, PLE production bits
+(`rs_ar_ple_prod_off` moves Rust to 21 tokens), MoE pairing/coalesced and the
+context-dependent grouped-MoE gate table. Python's fused GDN input projection
+(`MTPLX_FUSED_GDN_INPROJ`) was implemented as an opt-in lane
+(`Projections::forward_joined`; commits `56842f76`, `066daf56`) and probed:
+with it on in turbo, block ocean/autumn/long regressed (48/43/"meditative")
+and AR moved to a 23-token "edge of every map ever drawn" answer; with
+`MTPLX_FUSED_GDN_INPROJ=0` the same binary reproduced the `gdn` outputs
+exactly, and the reverted turbo default (`gdnin2`) matches `gdn`. It is
+therefore opt-in/default off and not a parity fix; its negative result also
+shows Rust's joined in-proj qmm does not reproduce Python's fused `_projection`
+numerics at these widths.
 
 **Session-bank SSD migration.** `mtplx-bank/src/python` reads and validates
 Python's `manifest.sqlite` + `payload.json` + blobs format 3, converts Qwen4
@@ -4754,19 +4761,25 @@ passes; `mtplx-mlx` 103 passed (1 ignored); `mtplx-api` 123; `mtplx-engine`
 168 passed (12 ignored); `mtplx-server` 250 + contract 10; `mtplx-bank` 88 + 14
 importer; `mtplx-replay` 13 + 13; `mtplx-cli` 172; `mtplx-qwen4` 245 passed
 with the same 9 pre-existing MLX `utils.h` Metal-source failures (15 ignored).
-The shared release binary builds from this tree.
+The shared release binary builds from this tree. After the opt-in fused GDN
+in-proj lane, `cargo check --locked --workspace --all-targets` passes and the
+targeted suites are green: `mtplx-qwen4` `gdn::tests` 19 passed (2 ignored),
+`glue::tests` 6, `gdn_step_fused` 1, `mtplx-cli` `production_flags` 6 + full
+CLI 172, `mtplx-server` `diagnostics::tests` 9 + full lib 250. The release
+binary was rebuilt after reverting the lane's turbo default (`gdnin2`).
 
 **Still open / residual.** 262,144-token served validation; full V3 QSA kernel
 port and wide-request bank/restore grid; long-prompt parity (remaining gap is
 Python's fused routed gate/up `PAIR` numerics, plus possible HC wide-read and
 rows-gather bits; fold, tile switches and WY-NAX fallback are ruled out) and AR
 parity (fused one-row GDN step active and necessary but not sufficient; fused
-GDN in-proj, fused QSA QKV, fused GDN conv-norm, PLE production bits, MoE
-pairing/coalesced and the context-dependent grouped-MoE gate table remain
-unported); the autumn shared-fusion attribution is not isolated from the other
-batch prefill lanes, though the current binary matches; opt-in compiled GDN
-and native replay full-pack performance; AIME process isolation; session-bank
-route wiring and windowed-head/ring support; admission's guard progress
-callback and some bank reclamation moves; draft-head cross-language identity;
+GDN in-proj implemented opt-in and ruled out as a parity fix; fused QSA QKV,
+fused GDN conv-norm, PLE production bits, MoE pairing/coalesced and the
+context-dependent grouped-MoE gate table remain unported); the autumn
+shared-fusion attribution is not isolated from the other batch prefill lanes,
+though the current binary matches; opt-in compiled GDN and native replay
+full-pack performance; AIME process isolation; session-bank route wiring and
+windowed-head/ring support; admission's guard progress callback and some bank
+reclamation moves; draft-head cross-language identity;
 and the non-default specialized lanes (S-Mode, paged-KV, MTP cohorts,
 non-serial batching).

@@ -167,10 +167,13 @@ evidence artifact is [`answer-parity-20261229.json`](answer-parity-20261229.json
 | --- | --- | --- | --- |
 | `1219` | `/tmp/mtplx-rs-answer-parity-1219` | 12:19:01 | wide prefill/V3, draft policy; pre-final `moe.rs`; no fused one-row GDN step |
 | `gdn` | `/tmp/mtplx-rs-answer-parity-gdn` (`a881a50f…`) | 12:48:14 | + fused one-row GDN step and the final `moe.rs` edit (12:21:33) |
+| `gdnin` | `/tmp/mtplx-rs-answer-parity-gdnin` (`c0df4b87…`) | 13:32:42 | `gdn` + fused GDN in-proj lane with the turbo default temporarily on |
+| `gdnin2` | `/tmp/mtplx-rs-answer-parity-gdnin2` (`6a4f07e8…`) | 13:36 | same code with the fused in-proj lane kept opt-in (turbo default reverted) |
 
 The block, AR and follow-up runs (12:25–12:42) used `1219`. The current-binary
 `gdn` probe (13:21) ran 12 unique arms, and the Python follow-up
-(13:23–13:25) ran five.
+(13:23–13:25) ran five. The `gdnin` probe (13:33) ran the in-proj experiment,
+and `gdnin2` (13:36) re-confirmed the reverted binary.
 
 ### 3.1 Block: short prompts match on the current binary; the long prompt
 
@@ -212,6 +215,22 @@ other changed prefill lanes (wide HC read, QSA V3/token ordering) may also
 contribute. What is confirmed is that the current binary matches production on
 all three short prompts and that the short block path is unaffected by the
 fused GDN step (the block one-row finish suspends it).
+
+**Fused GDN in-proj experiment (13:33–13:36).** A `MTPLX_FUSED_GDN_INPROJ` lane
+was implemented (commits `56842f76`, `066daf56`): when on, the four GDN input
+projections run as one joined call at every row count, as Python's
+`_FusedGDNInProj` does. On `gdnin` with the lane enabled in the turbo profile,
+`rs_turbo_block` gave ocean 48 tokens ("…reach of the eye…"), autumn 43
+("…slows and eventually stops…") and long "…meditative effect"; `rs_turbo_ar`
+gave ocean 23 ("…edge of every map ever drawn…") and autumn 47. On the same
+binary `rs_block_inproj_off` and `rs_ar_inproj_off`
+(`MTPLX_FUSED_GDN_INPROJ=0`) reproduced the `gdn` answers exactly (block
+21/391/45/rhythmic; AR 39/45). The lane therefore breaks block parity and does
+not reach Python's AR answer, so it was removed from the turbo profile and kept
+opt-in/default off. `gdnin2` (13:36) confirms the reverted binary reproduces
+`gdn`: block ocean 21, arithmetic 391, autumn 45, long rhythmic; AR ocean 39,
+autumn 45. This negative result also means Rust's joined in-proj qmm does not
+reproduce Python's fused `_projection` numerics at these widths.
 
 **Long prompt (3,523 tokens).** Production's first generated text is "And"
 after "The ocean is deep and old.\n\n"; Rust generates "The repetition…".
@@ -306,6 +325,9 @@ Earlier (`1219`) AR arms, ocean unless noted:
 | Rust `rs_ar_fold_on`, `rs_ar_fold_on_step_off` (`gdn`) | 39 / 48 — fold inert for AR |
 | Python `py_ar_qkv_fused_off` (`gdn`, `MTPLX_FUSED_QSA_QKV=0`) | ocean 23: "The ocean stretches beyond the edge of every map ever drawn, its depths keeping secrets older than the continents above." — **fused QSA QKV is a Python AR mover** |
 | Python `py_ar_fold_off` (`gdn`, `MTPLX_PREFILL_MOE_FUSED_OUT_H32=0`) | ocean 32 "…horizon…", autumn 43 — fold inert for AR |
+| Rust `rs_turbo_ar` (`gdnin`, in-proj lane on) | ocean 23 "…edge of every map ever drawn…"; autumn 47 — moved AR but not to "horizon" |
+| Rust `rs_ar_inproj_off` (`gdnin`, `MTPLX_FUSED_GDN_INPROJ=0`) | ocean 39 "…breathes … tides … darkness…"; autumn 45 — exact `gdn` answers |
+| Rust `rs_turbo_block` / `rs_turbo_ar` (`gdnin2`, reverted) | block 21/391/45/rhythmic; AR 39/45 — matches `gdn` |
 
 Attribution:
 
@@ -315,12 +337,12 @@ Attribution:
   "horizon".
 - Compiled GDN, opdiet, HC verify read and fold are inert. The fused GDN
   sub-lanes are not equivalent to the port's switches: Python `INPROJ=0` moves
-  to "edge of every map", `CONVNORM=0` is inert. The port does not implement
-  the fused in-proj or conv-norm lanes; its GDN input projection runs as four
-  separate calls on multi-row prefill (AR's 29/33-row prefill) and only uses
-  the joined projection for one-row calls, whereas Python's production
-  `_FusedGDNInProj` runs one joined projection for every row. That is the
-  leading unported AR lane.
+  to "edge of every map", `CONVNORM=0` is inert. The port implemented
+  `MTPLX_FUSED_GDN_INPROJ` and tested it on `gdnin`; enabling it moved AR to
+  the "edge of every map ever drawn" branch but broke block parity, so it is
+  kept opt-in and is not a parity fix. `CONVNORM` remains unported; PLE
+  production bits, fused QSA QKV, MoE pairing/coalesced and the grouped-MoE
+  gate table are the leading remaining AR candidates.
 - A second unported lane was exposed by the Python follow-up: fused QSA QKV
   (`MTPLX_FUSED_QSA_QKV=0` moves Python to 23 tokens "edge of every map ever
   drawn"). Rust's attention glue-off arm is inert, so the port's attention glue
@@ -363,9 +385,11 @@ unported AR lanes.
   numerics — plus possible HC wide-read and rows-gather bit differences. No
   default flip closes it.
 - **AR:** fused one-row GDN step is ported and active (moved ocean 48 → 39,
-  autumn 48 → 45) but parity remains open. Leading unported lanes: fused GDN
-  in-proj (`MTPLX_FUSED_GDN_INPROJ`), fused QSA QKV (`MTPLX_FUSED_QSA_QKV`),
-  fused GDN conv-norm; PLE production bits, MoE pairing/coalesced and the
+  autumn 48 → 45) but parity remains open. The fused GDN in-proj lane is
+  implemented but opt-in only: enabling it in turbo broke block parity and did
+  not reach "horizon" (`gdnin`), and the reverted `gdnin2` binary reproduces
+  `gdn`. Leading unported lanes: fused QSA QKV (`MTPLX_FUSED_QSA_QKV`), fused
+  GDN conv-norm; PLE production bits, MoE pairing/coalesced and the
   context-dependent grouped-MoE gate table are also candidates.
 - Restored block lanes still use the prompt-minus-last split; Python's restored
   block prefill covers the whole restored suffix.
