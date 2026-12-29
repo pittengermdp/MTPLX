@@ -2296,3 +2296,107 @@ async fn prompt_context_refusals_match_pythons_400_and_507() {
     .await;
     assert_eq!(status, 200, "{answer}");
 }
+
+/// The app-capabilities contract keeps Python's keys and values, with the
+/// port's documented support differences: no paged KV quantization, no
+/// S-Mode, no working batching presets, no experimental cohorts, no
+/// startup ownership and no C6 runtime receipt. The Qwen XML bridge and the
+/// lane scheduler are named honestly.
+#[tokio::test]
+async fn capabilities_keep_pythons_shape_with_truthful_support_flags() {
+    let Some(pack) = pack() else {
+        eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+        return;
+    };
+    let tokenizer =
+        Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the pack's tokenizer loads"));
+    let backend = Arc::new(FakeBackend::new(tokenizer, &pack));
+    let state = AppState::with_backend(
+        &pack,
+        Some("qwen4-caps".to_owned()),
+        Arc::clone(&backend) as Arc<dyn mtplx_server::Backend>,
+    )
+    .expect("the server state builds");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let base = format!("http://{}", listener.local_addr().expect("an address"));
+    tokio::spawn(mtplx_server::serve(listener, state, std::future::pending()));
+    let client = reqwest::Client::new();
+    let (status, caps) = get_json(&client, &format!("{base}/v1/mtplx/app/capabilities")).await;
+    assert_eq!(status, 200);
+    let python = read(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/python/capabilities.json"),
+    )["response"]["body"]
+        .clone();
+
+    assert_eq!(caps["ok"], python["ok"]);
+    assert_eq!(caps["name"], python["name"]);
+    assert_eq!(caps["api_version"], python["api_version"]);
+    for key in python["endpoints"].as_object().expect("endpoints").keys() {
+        assert_eq!(caps["endpoints"][key], python["endpoints"][key], "{key}");
+    }
+    assert_eq!(caps["mutable_settings"], python["mutable_settings"]);
+    assert_eq!(
+        caps["restart_required_settings"],
+        python["restart_required_settings"]
+    );
+    assert_eq!(caps["snapshot_interval"], python["snapshot_interval"]);
+
+    let port_differences = [
+        "ssd_session_cache",
+        "ssd_cache_archive",
+        "paged_kv_quantization",
+        "batching_policy",
+        "mtp_cohorts_experimental",
+        "startup_ownership",
+        "s_mode_toggle",
+        "runtime_receipt_c6",
+    ];
+    for (key, expected) in python["features"].as_object().expect("features") {
+        let actual = caps["features"]
+            .get(key.as_str())
+            .unwrap_or_else(|| panic!("capabilities lacks feature {key}"));
+        if !port_differences.contains(&key.as_str()) {
+            assert_eq!(actual, expected, "feature {key}");
+        }
+    }
+    assert_eq!(caps["features"]["ssd_session_cache"], false);
+    assert_eq!(caps["features"]["ssd_cache_archive"], false);
+    for key in [
+        "paged_kv_quantization",
+        "batching_policy",
+        "mtp_cohorts_experimental",
+        "startup_ownership",
+        "s_mode_toggle",
+        "runtime_receipt_c6",
+    ] {
+        assert_eq!(caps["features"][key], false, "feature {key}");
+    }
+    assert_eq!(caps["features"]["native_telemetry"], true);
+
+    let bridge = python["openai_bridge"].as_object().expect("openai_bridge");
+    for (key, expected) in bridge {
+        let actual = caps["openai_bridge"]
+            .get(key.as_str())
+            .unwrap_or_else(|| panic!("capabilities lacks openai_bridge.{key}"));
+        if key != "parse_order" {
+            assert_eq!(actual, expected, "openai_bridge.{key}");
+        }
+    }
+    assert_eq!(caps["openai_bridge"]["parse_order"], json!(["qwen_xml"]));
+
+    let scheduler = python["scheduler"].as_object().expect("scheduler");
+    for (key, expected) in scheduler {
+        let actual = caps["scheduler"]
+            .get(key.as_str())
+            .unwrap_or_else(|| panic!("capabilities lacks scheduler.{key}"));
+        if key != "modes" {
+            assert_eq!(actual, expected, "scheduler.{key}");
+        }
+    }
+    assert_eq!(
+        caps["scheduler"]["modes"],
+        json!(["serial", "cooperative", "ar_batch", "mtp_batch"])
+    );
+}

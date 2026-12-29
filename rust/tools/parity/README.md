@@ -4158,3 +4158,30 @@ admission and its reclamation ladder, the per-chunk prefill guard,
 memory-priced admission refusal, queued abort paths, retrieval/prefill-safety
 policies, the broader diagnostics/capabilities surface, remaining production
 turbo lanes, and served A/B.
+
+### Production parity, batch 19: app capabilities shape (2026-12-28)
+
+`GET /v1/mtplx/app/capabilities` now carries Python's full contract shape:
+the complete `features` map, the `openai_bridge` block, and the static
+`scheduler` descriptor (modes, presets, v1 done path and default policy)
+instead of raw scheduler counters. Endpoints, mutable settings, restart
+settings and snapshot intervals already matched Python's recorded payload.
+
+Support flags are truthful for the port rather than copied wholesale. The
+false flags are `paged_kv_quantization` (the CLI accepts only `off`),
+`batching_policy` (presets are accepted but not applied),
+`mtp_cohorts_experimental`, `startup_ownership`, `s_mode_toggle` (lossless
+only), and `runtime_receipt_c6`; the SSD flags follow the live tier state.
+The `native_telemetry` flag is kept as a Rust extension. `openai_bridge`
+names the port's Qwen XML tool parser (`parse_order: ["qwen_xml"]`) and its
+preservation/default flags; `scheduler.modes` lists the modes the lane
+scheduler accepts and serves, without the experimental cohort chassis.
+
+Regression evidence for this batch: a contract test that compares every key
+against `tests/fixtures/python/capabilities.json` and pins the documented
+port differences, 194 server library tests and 10 contract tests, and a clean
+`cargo check --workspace --all-targets`. Still open: in-generation prefill
+admission and its reclamation ladder, the per-chunk prefill guard,
+memory-priced admission refusal, queued abort paths, retrieval/prefill-safety
+policies, remaining diagnostics beyond capabilities, remaining production
+turbo lanes, and served A/B.
