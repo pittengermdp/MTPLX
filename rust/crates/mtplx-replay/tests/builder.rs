@@ -116,12 +116,38 @@ fn every_buffer_gets_its_role() {
 }
 
 #[test]
-fn a_program_never_writes_an_input_or_a_weight() {
-    let buffers = || vec![seen(INPUT, None), seen(WEIGHT, None), seen(OUTPUT, None)];
-    assert_eq!(
-        code(&recording(buffers(), vec![launch(&[0], &[0, 2])])),
-        "input_written"
+fn an_input_may_be_written_as_a_donated_bank() {
+    let recorded = recording(
+        vec![seen(INPUT, None), seen(OUTPUT, None)],
+        vec![launch(&[0], &[0, 1])],
     );
+    let program = program(&recorded).expect("a donated input is allowed");
+    assert_eq!(program.buffers[0].role, Role::Input { index: 0 });
+    assert!(program.clobbers_inputs());
+    assert_eq!(program.clobbered_inputs(), [0]);
+}
+
+#[test]
+fn an_output_may_alias_a_written_input() {
+    let recorded = recording(
+        vec![seen(INPUT, None), seen(OTHER, None)],
+        vec![launch(&[0], &[0]), launch(&[0], &[1])],
+    );
+    let request = Request {
+        name: "test",
+        inputs: vec![array(INPUT, 0)],
+        outputs: vec![array(INPUT, 0)],
+        pin_slot: &|pointer| (pointer == WEIGHT).then_some(3),
+    };
+    let program = build(&recorded, &request).expect("an aliased output is allowed");
+    assert_eq!(program.outputs[0].input, Some(0));
+    assert_eq!(program.outputs[0].buffer, Some(0));
+    assert!(program.clobbers_inputs());
+}
+
+#[test]
+fn a_program_never_writes_a_pinned_weight() {
+    let buffers = || vec![seen(INPUT, None), seen(WEIGHT, None), seen(OUTPUT, None)];
     assert_eq!(
         code(&recording(buffers(), vec![launch(&[0], &[1, 2])])),
         "pinned_written"

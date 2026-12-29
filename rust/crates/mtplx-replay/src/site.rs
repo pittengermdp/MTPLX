@@ -15,9 +15,13 @@ use crate::sealed::Sealed;
 
 enum State {
     /// It gave MLX's bits on the arrays it was recorded with. The program is kept for the second recording.
-    Recorded(Program, Sealed),
+    Recorded {
+        program: Program,
+        sealed: Sealed,
+        clobbers: bool,
+    },
     /// And on others, for which MLX made the same launches.
-    Proven(Sealed),
+    Proven { sealed: Sealed, clobbers: bool },
     /// Why this kind of call stays on MLX.
     Refused(String),
 }
@@ -45,6 +49,9 @@ pub struct Report {
 pub struct Site<K> {
     recorder: Recorder,
     name: String,
+    /// The whole-verify lane runs on the production executor by default; other
+    /// sites keep the MLX-primitive replay unless `MTPLX_RS_NATIVE_REPLAY=1`.
+    prefer_native: bool,
     pins: RefCell<Option<Pins>>,
     kinds: RefCell<HashMap<K, State>>,
 }
@@ -55,6 +62,20 @@ impl<K: Copy + Debug + Eq + Hash> Site<K> {
         Self {
             recorder,
             name: name.into(),
+            prefer_native: false,
+            pins: RefCell::default(),
+            kinds: RefCell::default(),
+        }
+    }
+
+    /// A site that prefers the native executor's own queue (falling back to
+    /// MLX-primitive replay if sealing there fails).
+    #[must_use]
+    pub fn new_native(recorder: Recorder, name: impl Into<String>) -> Self {
+        Self {
+            recorder,
+            name: name.into(),
+            prefer_native: true,
             pins: RefCell::default(),
             kinds: RefCell::default(),
         }
@@ -74,47 +95,136 @@ impl<K: Copy + Debug + Eq + Hash> Site<K> {
         weights: impl FnOnce() -> Result<Vec<Array>, E>,
         build: impl Fn(&[Array]) -> Result<Vec<Array>, E>,
     ) -> Result<Option<Vec<Array>>, ReplayError> {
-        match self.kinds.borrow().get(&kind) {
-            Some(State::Refused(_)) => return Ok(None),
-            Some(State::Proven(program)) => return replay(program, inputs).map(Some),
-            Some(State::Recorded(..)) | None => {}
-        }
         let recorded = self.kinds.borrow_mut().remove(&kind);
-        let step = match recorded {
-            Some(State::Recorded(first, sealed)) => self
-                .prove(kind, inputs, &first, &sealed, build)
-                .map(|made| (made, State::Proven(sealed))),
-            _ => self
-                .first(kind, inputs, weights, build)
-                .map(|(made, program, sealed)| (made, State::Recorded(program, sealed))),
-        };
-        let (made, state) = match step {
-            Ok((made, state)) => (Some(made), state),
-            Err(why) => (None, State::Refused(why)),
-        };
-        self.kinds.borrow_mut().insert(kind, state);
-        Ok(made)
+        match recorded {
+            Some(State::Refused(why)) => {
+                self.kinds.borrow_mut().insert(kind, State::Refused(why));
+                Ok(None)
+            }
+            Some(State::Proven { sealed, clobbers }) => {
+                let result = if clobbers {
+                    replay_or_refuse(&sealed, inputs)
+                } else {
+                    replay(&sealed, inputs).map(Some)
+                };
+                // Put the proven state back whatever the call did: a live
+                // refusal leaves it proven for the next call.
+                self.kinds
+                    .borrow_mut()
+                    .insert(kind, State::Proven { sealed, clobbers });
+                result
+            }
+            Some(State::Recorded {
+                program,
+                sealed,
+                clobbers,
+            }) => match self.prove(kind, inputs, &program, &sealed, clobbers, build) {
+                Ok((made, None)) => {
+                    self.kinds
+                        .borrow_mut()
+                        .insert(kind, State::Proven { sealed, clobbers });
+                    Ok(Some(made))
+                }
+                Ok((made, Some(why))) => {
+                    self.kinds.borrow_mut().insert(kind, State::Refused(why));
+                    Ok(Some(made))
+                }
+                Err(why) => {
+                    self.kinds.borrow_mut().insert(kind, State::Refused(why));
+                    Ok(None)
+                }
+            },
+            None => match self.first(kind, inputs, weights, build) {
+                Ok((made, Some((program, sealed, clobbers)), _)) => {
+                    self.kinds.borrow_mut().insert(
+                        kind,
+                        State::Recorded {
+                            program,
+                            sealed,
+                            clobbers,
+                        },
+                    );
+                    Ok(Some(made))
+                }
+                Ok((made, None, refusal)) => {
+                    self.kinds
+                        .borrow_mut()
+                        .insert(kind, State::Refused(refusal.unwrap_or_default()));
+                    // The MLX build ran for this call and produced `made` even
+                    // when the program was refused afterwards (seal or first
+                    // check). Returning it keeps a stateful site from running
+                    // its build a second time on already-updated state.
+                    Ok(Some(made))
+                }
+                Err(why) => {
+                    self.kinds.borrow_mut().insert(kind, State::Refused(why));
+                    Ok(None)
+                }
+            },
+        }
     }
 
     /// `build`'s outputs, their program and the program made runnable, or why there is none.
+    ///
+    /// `Err` means no outputs were produced (the warm build, pins or recording
+    /// failed before a call's outputs): the caller has to run its MLX path.
+    /// Once `build` has produced outputs, a refusal is reported in the third
+    /// tuple element so the caller receives those MLX outputs instead of
+    /// running the build again.
     fn first<E: Display + From<ReplayError>>(
         &self,
         kind: K,
         inputs: &[Array],
         weights: impl FnOnce() -> Result<Vec<Array>, E>,
         build: impl Fn(&[Array]) -> Result<Vec<Array>, E>,
-    ) -> Result<(Vec<Array>, Program, Sealed), String> {
-        // What `build` computes only once, such as a table or a kernel's check, comes before the recording.
-        eval(&build(inputs).map_err(text)?).map_err(text)?;
+    ) -> Result<(Vec<Array>, Option<(Program, Sealed, bool)>, Option<String>), String> {
+        // The warm and pristine copies read the buffers; pending MLX work must
+        // have produced them first.
+        eval(inputs).map_err(text)?;
+        // What `build` computes only once, such as a table or a kernel's check, comes before the recording. It runs
+        // on copies so a donated-state program cannot update the caller's state during its warm build.
+        let warm: Vec<Array> = inputs.iter().map(Array::deep_clone).collect();
+        eval(&build(&warm).map_err(text)?).map_err(text)?;
+        drop(warm);
         if self.pins.borrow().is_none() {
             let weights = weights().map_err(text)?;
             eval(&weights).map_err(text)?;
             *self.pins.borrow_mut() = Some(Pins::of(&weights).map_err(text)?);
         }
+        // Keep the caller's pre-call state for a donated-bank program's first check; a non-donated program checks on
+        // the live arrays as before.
+        let pristine: Vec<Array> = inputs.iter().map(Array::deep_clone).collect();
         let (made, program) = self.record(kind, inputs, build)?;
-        let sealed = self.with_pins(|pins| program.seal(pins))?.map_err(text)?;
-        check(&sealed, inputs, &made)?;
-        Ok((made, program, sealed))
+        let clobbers = program.clobbers_inputs();
+        let sealed = match self.with_pins(|pins| program.seal_with(pins, self.prefer_native)) {
+            Ok(Ok(sealed)) => sealed,
+            Ok(Err(error)) => {
+                let why = text(error);
+                return if clobbers {
+                    Ok((made, None, Some(why)))
+                } else {
+                    Err(why)
+                };
+            }
+            Err(why) => {
+                return if clobbers {
+                    Ok((made, None, Some(why)))
+                } else {
+                    Err(why)
+                };
+            }
+        };
+        let check_inputs = if clobbers { &pristine } else { inputs };
+        match check(&sealed, check_inputs, &made) {
+            Ok(()) => Ok((made, Some((program, sealed, clobbers)), None)),
+            Err(why) => {
+                if clobbers {
+                    Ok((made, None, Some(why)))
+                } else {
+                    Err(why)
+                }
+            }
+        }
     }
 
     /// `build`'s outputs on a second call, when it makes the launches of `first` and `sealed` gives its bits.
@@ -124,14 +234,36 @@ impl<K: Copy + Debug + Eq + Hash> Site<K> {
         inputs: &[Array],
         first: &Program,
         sealed: &Sealed,
+        clobbers: bool,
         build: impl Fn(&[Array]) -> Result<Vec<Array>, E>,
-    ) -> Result<Vec<Array>, String> {
+    ) -> Result<(Vec<Array>, Option<String>), String> {
+        if clobbers {
+            // The pristine copy is taken before the recording updates the
+            // live banks; their pending MLX work has to be evaluated first.
+            eval(inputs).map_err(text)?;
+        }
+        let pristine: Option<Vec<Array>> = clobbers
+            .then(|| inputs.iter().map(Array::deep_clone).collect());
         let (made, second) = self.record(kind, inputs, build)?;
         if let Some(moved) = differences(first, &second).first() {
-            return Err(format!("the second call launches something else: {moved}"));
+            let why = format!("the second call launches something else: {moved}");
+            return if clobbers {
+                Ok((made, Some(why)))
+            } else {
+                Err(why)
+            };
         }
-        check(sealed, inputs, &made)?;
-        Ok(made)
+        let check_inputs = pristine.as_deref().unwrap_or(inputs);
+        match check(sealed, check_inputs, &made) {
+            Ok(()) => Ok((made, None)),
+            Err(why) => {
+                if clobbers {
+                    Ok((made, Some(why)))
+                } else {
+                    Err(why)
+                }
+            }
+        }
     }
 
     fn record<E: Display + From<ReplayError>>(
@@ -158,19 +290,36 @@ impl<K: Copy + Debug + Eq + Hash> Site<K> {
     pub fn report(&self, report: &mut Report) {
         for (kind, state) in self.kinds.borrow().iter() {
             match state {
-                State::Proven(program) => {
+                State::Proven { sealed, .. } => {
                     report.proven += 1;
-                    report.runs += program.runs();
+                    report.runs += sealed.runs();
                 }
-                State::Recorded(_, program) => {
+                State::Recorded { sealed, .. } => {
                     report.recorded += 1;
-                    report.runs += program.runs();
+                    report.runs += sealed.runs();
                 }
                 State::Refused(why) => report
                     .refused
                     .push(format!("{} {kind:?}: {why}", self.name)),
             }
         }
+    }
+
+    /// The executor's counters and timings for the most recent completed run
+    /// among this site's programs, if it runs on the native executor.
+    #[must_use]
+    pub fn last_stats(&self) -> Option<crate::sealed::RunStats> {
+        self.kinds
+            .borrow()
+            .values()
+            .filter_map(|state| match state {
+                State::Proven { sealed, .. } | State::Recorded { sealed, .. } => {
+                    let stats = sealed.last_stats();
+                    (stats.launches > 0 || stats.wall_ns > 0).then_some(stats)
+                }
+                State::Refused(_) => None,
+            })
+            .max_by_key(|stats| stats.wall_ns)
     }
 }
 
@@ -181,6 +330,14 @@ fn text(error: impl Display) -> String {
 fn replay(program: &Sealed, inputs: &[Array]) -> Result<Vec<Array>, ReplayError> {
     let inputs: Vec<&Array> = inputs.iter().collect();
     program.apply(&inputs, Stream::thread_local_or_default())
+}
+
+/// A live replay of a donated-bank program: a legality refusal returns
+/// `Ok(None)` so the caller runs MLX on the untouched inputs; an error after a
+/// commit is an error.
+fn replay_or_refuse(program: &Sealed, inputs: &[Array]) -> Result<Option<Vec<Array>>, ReplayError> {
+    let inputs: Vec<&Array> = inputs.iter().collect();
+    program.apply_or_refuse(&inputs, Stream::thread_local_or_default())
 }
 
 /// Whether the replay gives the bits of `want`.

@@ -1,14 +1,21 @@
 //! Whole-verify launch replay for a fixed-capacity dense verify.
 //!
 //! A short request whose prompt and generation stay inside the dense QSA
-//! budget reserves its attention KV buffers once, skips the indexer for the
-//! rest of its verify rounds, and runs every verify as one recorded program.
-//! The positions, live key counts and gathered n-gram rows are inputs, so the
-//! same program serves the whole request.
+//! budget reserves its attention KV buffers once (the 1,024-row dense bucket),
+//! skips the indexer for the rest of its verify rounds, and runs every verify
+//! as one recorded program on the native executor's queue. The positions,
+//! live key counts and gathered n-gram rows are inputs, so the same program
+//! serves the whole request.
+//!
+//! The site serves sampled block verifies and, under
+//! `MTPLX_RS_PRODUCTION_VERIFY=1` (the production verify scope), greedy block
+//! verifies too: greedy rows are free while quantized projections are
+//! row-stable, so [`Kind`] carries that mode. Rows-gather fixed banks are not
+//! served yet; the dense kernel's live-key input is the bucket's limit.
 
 use std::sync::OnceLock;
 
-use mtplx_mlx::RowStable;
+use mtplx_mlx::{QuantizedRowStable, QuantizedRows, RowStable};
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_replay::{Recorder, Report, Site};
 
@@ -52,6 +59,10 @@ struct Kind {
     rows: i32,
     q8: bool,
     free_rows: bool,
+    /// Greedy verify under production's narrower row-stability scope keeps
+    /// quantized projections row-stable; a sampled verify leaves every lane
+    /// free. The launch list differs, so the same rows are another kind.
+    quantized: Option<QuantizedRows>,
     capture: bool,
     taps: u64,
     layout: u64,
@@ -72,7 +83,7 @@ pub(super) struct WholeVerify {
 impl WholeVerify {
     pub(super) fn new(recorder: Recorder) -> Self {
         Self {
-            site: Site::new(recorder, "whole verify"),
+            site: Site::new_native(recorder, "whole verify"),
         }
     }
 
@@ -255,6 +266,7 @@ impl WholeVerify {
             rows,
             q8,
             free_rows: FreeRows::active(),
+            quantized: QuantizedRowStable::kernels(),
             capture: cache.capturing(),
             taps: hash_usize(tap_layers),
             layout: layout_hash(model, &layout, cache),
@@ -388,6 +400,16 @@ impl WholeVerify {
                 report.runs,
                 refused
             );
+            if let Some(stats) = self.site.last_stats() {
+                eprintln!(
+                    "[whole] launches {} cbs {} encode {:.3} ms gpu {:.3} ms wall {:.3} ms",
+                    stats.launches,
+                    stats.command_buffers,
+                    stats.encode_ns as f64 / 1e6,
+                    stats.gpu_ns as f64 / 1e6,
+                    stats.wall_ns as f64 / 1e6,
+                );
+            }
         }
         let Some(outputs) = outputs else {
             return Ok(None);

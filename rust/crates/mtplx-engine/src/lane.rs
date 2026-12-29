@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Instant;
 
-use mtplx_bank::spans::{RanPlan, next_end};
+use mtplx_bank::spans::{PrefillWidth, RanPlan, next_end};
 use mtplx_mlx::RowStable;
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis};
@@ -136,6 +136,15 @@ pub struct Lane {
     first_token_at: Option<Instant>,
     /// Rows of the prompt but its last token in the cache.
     prefilled: usize,
+    /// The width this request's prefill runs at: the base plan or the
+    /// per-request wide grant, re-priced at each chunk boundary.
+    prefill_width: PrefillWidth,
+    /// Whether this lane's cold prefill includes the prompt's last token in
+    /// its final chunk: a block lane under `MTPLX_RS_BLOCK_PREFILL_ALL`, or a
+    /// cold block lane whose request got the wide grant (production's
+    /// block-drafter prefill slices the whole prompt at its per-request
+    /// width). Restored lanes keep the old split.
+    prefill_all: bool,
     tokens: Vec<i64>,
     tops: Vec<TopLogits>,
     /// The top-K of the first token's logprobs, for a request that asked.
@@ -310,6 +319,18 @@ impl Lane {
         };
         cache.set_vision(Some(vision));
         Ok(self)
+    }
+
+    /// Set the rows per prefill forward this lane runs (the memory
+    /// admission's chosen chunk), pinned so a tail merge does not widen past
+    /// it. The lane's wide/narrow grant was computed before the admission;
+    /// this is the server's settled width for the request.
+    pub(crate) fn set_prefill_width(&mut self, chunk: usize) {
+        self.prefill_width = PrefillWidth {
+            chunk: chunk.max(1),
+            pinned: true,
+            coalesce: self.prefill_width.coalesce,
+        };
     }
 
     /// End the lane now, unless it has ended.
@@ -496,6 +517,24 @@ fn speculative_stats(depth: usize) -> SpecStats {
     }
 }
 
+/// Whether a lane's cold prefill includes the prompt's last token in its
+/// final chunk (Python's block-drafter `prefill`, which slices the whole
+/// prompt at its per-request width). A restored lane, a non-block lane and a
+/// base-width cold block lane keep the port's prompt-minus-last split unless
+/// `MTPLX_RS_BLOCK_PREFILL_ALL` asks for the whole prompt. A wide grant is
+/// production's full-prompt prefill, so it opts the cold block lane in.
+fn prefill_whole_prompt(
+    mode: &LaneMode,
+    restored: bool,
+    width: PrefillWidth,
+    base: PrefillWidth,
+    prefill_all: bool,
+) -> bool {
+    !restored
+        && matches!(mode, LaneMode::Block { .. })
+        && (prefill_all || width.chunk > base.chunk)
+}
+
 impl Engine {
     /// A lane for `prompt`, generating at most `max_tokens` (and never more
     /// than the context has room for), ending on `stop_ids`.
@@ -561,15 +600,23 @@ impl Engine {
             return Err(Error::Request("a restore outside the prompt's body".into()));
         }
         let prefilled = restore.as_ref().map_or(0, |restore| restore.position);
+        let prefill_width = self.prefill_width_for(prompt.len());
         // A restored lane starts at `prefilled > 0`, so `lane_step` never
         // prefetches its first chunk's PLE rows: issue that here.
         if prefilled > 0 && ple_lookahead() {
             let first_end =
-                next_end(prefilled, prompt.len() - 1, self.prefill_width(), |_| true).end;
+                next_end(prefilled, prompt.len() - 1, prefill_width, |_| true).end;
             self.model
                 .prefetch_ple(&prompt[..prefilled], &prompt[prefilled..first_end]);
         }
         let exact_prefill = restore.as_ref().is_none_or(|restore| restore.exact);
+        let prefill_all = prefill_whole_prompt(
+            &mode,
+            restore.is_some(),
+            prefill_width,
+            self.prefill_width,
+            crate::block::prefill_all(),
+        );
         let (path, inherited) = self.lane_path(mode, restore)?;
         Ok(Lane {
             prompt: prompt.to_vec(),
@@ -580,6 +627,8 @@ impl Engine {
             started: Instant::now(),
             first_token_at: None,
             prefilled,
+            prefill_width,
+            prefill_all,
             tokens: Vec::new(),
             tops: Vec::new(),
             logprobs: None,
@@ -769,16 +818,15 @@ impl Engine {
             return self.score_step(lane, observe);
         }
         let total = lane.prompt.len();
-        let block_all = matches!(lane.path, Path::Block { .. })
-            && lane.prefilled == 0
-            && crate::block::prefill_all();
+        let block_all = lane.prefill_all;
         let body = if block_all {
             total
         } else {
             total.saturating_sub(1)
         };
         if lane.prefilled < body {
-            let width = self.prefill_width();
+            let width = self.step_prefill_width_for(lane.prefill_width, total);
+            lane.prefill_width = width;
             // A small final remainder merges into the chunk before it, if the headroom fits.
             let next = next_end(lane.prefilled, body, width, merge_fits);
             let end = next.end;
@@ -1134,15 +1182,20 @@ impl Engine {
         if first {
             return self.block_first(lane, overlay.as_ref(), on_token);
         }
-        // A sampled request whose whole context fits the dense verify window
-        // reserves one fixed capacity; the whole-verify site replays it when
-        // loaded, else the fixed dense path runs. The greedy path keeps
-        // row-stable verification and never takes it.
+        // A request whose whole context fits the dense verify window reserves
+        // one fixed capacity; the whole-verify site replays it when loaded,
+        // else the fixed dense path runs. Greedy block verify takes it only
+        // under the whole-verify switch together with production's verify
+        // scope (`MTPLX_RS_PRODUCTION_VERIFY`), where its rows are free and
+        // quantized projections row-stable; the full RowStable identity mode
+        // keeps its own path.
+        let greedy_whole = crate::switch_set("MTPLX_RS_WHOLE_VERIFY").unwrap_or(false)
+            && crate::switch_set("MTPLX_RS_PRODUCTION_VERIFY").unwrap_or(false);
         if {
             let Path::Block { cache, sampler, .. } = &lane.path else {
                 return Err(Error::Request("not a block lane".into()));
             };
-            sampler.is_some()
+            (sampler.is_some() || greedy_whole)
                 && !cache.fixed_dense()
                 && self.model.fixed_dense_supported()
                 && i64::from(cache.offset())
@@ -2079,8 +2132,12 @@ mod tests {
 
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
     use mtplx_mlx::mlx_rs::{Array, Dtype, memory};
+    use mtplx_bank::spans::PrefillWidth;
 
-    use super::{ContextCopy, DecodeBatching, Lane, LaneMode, Path, steer_at, turn_end_of};
+    use super::{
+        ContextCopy, DecodeBatching, Lane, LaneMode, Path, prefill_whole_prompt, steer_at,
+        turn_end_of,
+    };
     use crate::mtp::VerifyRows;
     use crate::policy::{Overlay, Steer, TokenPolicy};
     use crate::score::{PromptScores, ScoredRow, score_chunk};
@@ -2110,6 +2167,35 @@ mod tests {
     fn load_engine() -> Engine {
         let _caps = crate::memory::apply();
         Engine::load(&pack()).expect("the model loads")
+    }
+
+    /// The wide grant is production's full-prompt block prefill: a cold block
+    /// lane includes its last token, while a restored lane, a base-width
+    /// request and a non-block lane keep the old split.
+    #[test]
+    fn wide_grants_prefill_the_whole_prompt_on_cold_block_lanes() {
+        let base = PrefillWidth::default();
+        let wide = PrefillWidth {
+            chunk: 4096,
+            pinned: true,
+            coalesce: base.coalesce,
+        };
+        let block = LaneMode::Block {
+            width: 8,
+            sampler: None,
+            draft_temperature: 1.0,
+        };
+        assert!(prefill_whole_prompt(&block, false, wide, base, false));
+        assert!(!prefill_whole_prompt(&block, false, base, base, false));
+        assert!(!prefill_whole_prompt(&block, true, wide, base, false));
+        assert!(!prefill_whole_prompt(
+            &LaneMode::Score(1),
+            false,
+            wide,
+            base,
+            false
+        ));
+        assert!(prefill_whole_prompt(&block, false, base, base, true));
     }
 
     /// How many rows the head's cache trails the trunk's on an MTP lane.

@@ -15,7 +15,9 @@ use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use mtplx_api::constrained::ConstraintSpec;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tokenizers::Tokenizer;
 
 use mtplx_mlx::mlx_rs;
@@ -100,6 +102,21 @@ pub struct Request {
     /// M-RoPE positions. The bank looks the prompt up, and keeps it, in its
     /// keyed view, where each image's pads stand for the image's content.
     pub vision: Option<Arc<mtplx_vision::VisionInput>>,
+    /// `response_format` constrained decoding, when the request asked for a
+    /// JSON grammar. A constrained request runs on the serial one-token AR
+    /// lane (still batched with other one-token lanes); MTP and block
+    /// speculation are bypassed because their verify rows are not masked.
+    pub constraint: Option<ConstraintSpec>,
+    /// The per-chunk prefill guard the memory admission built for this
+    /// request, when the server wired one. Checked before every prefill
+    /// chunk (its own interval throttles the Mac reads); a trip fails the
+    /// request with [`crate::admission::PREFILL_SYSTEM_ABORT_PREFIX`] and the
+    /// tripped receipt's JSON, which the server answers with a structured 507.
+    pub prefill_guard: Option<crate::admission::PrefillGuard>,
+    /// The prefill chunk width the admission settled on, when it differs
+    /// from the engine's own per-request grant. Applied to the lane after it
+    /// starts so the request runs at the width its guard was priced for.
+    pub prefill_chunk_tokens: Option<usize>,
 }
 
 /// Where the engine thread is.
@@ -203,6 +220,20 @@ pub struct EngineStatus {
     /// Live parameter bytes of the loaded block drafter, weights only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_drafter_resident_bytes: Option<u64>,
+    /// The widths the block drafter's policy may verify: production's
+    /// `[4, 8]` at width 8, the context-capped pair under
+    /// `--adaptive-block-width`, or the single fixed width.
+    #[serde(default)]
+    pub block_draft_candidates: Vec<usize>,
+    /// Verify rounds by width of the last block-drafting request, Python's
+    /// `last_verify_width_counts`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub last_verify_width_counts: BTreeMap<usize, u64>,
+    /// The width the last block-drafting request verified most often, Python's
+    /// `active_block_width` (`block_draft_width` in settings). The wider width
+    /// wins a count tie, as in `_dominant_block_width`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_block_width: Option<usize>,
     /// Whether `--allow-swap` / `MTPLX_ALLOW_SWAP` accepted serving past the
     /// machine's memory fit for the default window and final plan.
     #[serde(default)]
@@ -229,6 +260,24 @@ pub struct EngineStatus {
     /// The draft sampler's temperature a chain round shapes each `q` row with.
     #[serde(default)]
     pub draft_temperature: Option<f64>,
+    /// Python's `/health` `draft_lm_head`: the target head's layout, the
+    /// draft-only layout the `--draft-lm-head-*` flags select, and the FRSPEC
+    /// compact vocabulary installed. `None` until a drafter cuts one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_lm_head: Option<mtplx_qwen4::draft_head::DraftHeadReceipt>,
+    /// `sha256` prefix over the draft-head arrays the port installed; see
+    /// [`mtplx_qwen4::draft_head::DraftHeadReceipt::identity`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_head_identity: Option<String>,
+    /// The pack's MTP head modules by storage format, Python's
+    /// `draft_head_formats`.
+    #[serde(default)]
+    pub draft_head_formats: BTreeMap<String, usize>,
+    /// Draft-head gains the load restored (Python's
+    /// `_mtplx_draft_head_norm_repairs`); empty on the production pack and
+    /// until the port implements the repair.
+    #[serde(default)]
+    pub draft_head_norm_repairs: Vec<serde_json::Value>,
     /// Drafts accepted over drafts made in the last speculative request.
     #[serde(default)]
     pub last_acceptance_rate: Option<f64>,
@@ -694,6 +743,9 @@ impl EngineHandle {
             mtp_depth: None,
             block_width: None,
             block_drafter_resident_bytes: None,
+            block_draft_candidates: Vec::new(),
+            last_verify_width_counts: BTreeMap::new(),
+            active_block_width: None,
             allow_swap,
             memory_budget_bytes,
             memory_plan: None,
@@ -701,6 +753,10 @@ impl EngineHandle {
             adaptive_block_width: false,
             sampled_speculation: false,
             draft_temperature: None,
+            draft_lm_head: None,
+            draft_head_identity: None,
+            draft_head_formats: BTreeMap::new(),
+            draft_head_norm_repairs: Vec::new(),
             last_acceptance_rate: None,
             session_bank: None,
             bank_report: None,
@@ -857,6 +913,63 @@ fn update(status: &RwLock<EngineStatus>, change: impl FnOnce(&mut EngineStatus))
     }
 }
 
+/// The widths a block lane's policy may verify: the cost controller's
+/// candidates when it is armed (production's `[4, 8]` at width 8), else the
+/// context-capped pair under `--adaptive-block-width`, else the single
+/// configured width.
+fn block_width_candidates(width: usize, adaptive_cap: bool, controller: bool) -> Vec<usize> {
+    if width == 0 {
+        return Vec::new();
+    }
+    if controller {
+        return crate::depth::candidates_for_width(width);
+    }
+    if adaptive_cap && width > 4 {
+        return vec![4, width];
+    }
+    vec![width]
+}
+
+/// The most-verified width of one request. A count tie goes to the wider
+/// width, matching Python's `_dominant_block_width`.
+fn dominant_width(counts: &BTreeMap<usize, u64>) -> Option<usize> {
+    counts
+        .iter()
+        .filter(|(_, count)| **count > 0)
+        .max_by_key(|(width, count)| (**count, **width))
+        .map(|(width, _)| *width)
+}
+
+impl EngineStatus {
+    /// Python's `/health` draft-head fields, taken from this status:
+    /// `draft_lm_head`, `draft_head_identity`, `draft_head_norm_repairs` and
+    /// `draft_head_formats`. The server's health builder inserts them at the
+    /// top level, where Python publishes them.
+    #[must_use]
+    pub fn draft_head_health_fields(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut fields = serde_json::Map::new();
+        let head = match &self.draft_lm_head {
+            Some(receipt) => serde_json::to_value(receipt).unwrap_or(serde_json::Value::Null),
+            None if matches!(&self.state, EngineState::Loading) => serde_json::Value::Null,
+            None => serde_json::json!({"installed": false, "reason": "mtp_disabled"}),
+        };
+        fields.insert("draft_lm_head".into(), head);
+        fields.insert(
+            "draft_head_identity".into(),
+            serde_json::json!(self.draft_head_identity),
+        );
+        fields.insert(
+            "draft_head_norm_repairs".into(),
+            serde_json::json!(self.draft_head_norm_repairs),
+        );
+        fields.insert(
+            "draft_head_formats".into(),
+            serde_json::json!(self.draft_head_formats),
+        );
+        fields
+    }
+}
+
 /// Whether every lane records its top-5 logits (`Generation::trace`): the
 /// `MTPLX_RS_LANE_TRACE` switch, for diagnostics.
 fn lane_trace() -> bool {
@@ -930,6 +1043,19 @@ fn run(
         let report = warmup(&engine, &config);
         update(status, |s| s.warmup = Some(report));
     }
+    // The draft head installed for drafting, as `/health` reports it: the
+    // layouts and FRSPEC table the flags selected, the port's identity over
+    // those rows, and the pack's MTP head formats.
+    let draft_lm_head = engine.model().draft_head_receipt().cloned();
+    let draft_head_identity = draft_lm_head
+        .as_ref()
+        .map(|receipt| receipt.identity.clone());
+    let draft_head_formats = mtplx_qwen4::draft_head::formats(pack);
+    let block_draft_candidates = block_width_candidates(
+        config.block_width,
+        config.adaptive_block_width,
+        crate::depth::enabled(),
+    );
     update(status, |s| {
         s.state = EngineState::Ready;
         s.load_seconds = Some(load_seconds);
@@ -942,6 +1068,7 @@ fn run(
         s.mtp_depth = (config.mtp_depth > 0).then_some(config.mtp_depth);
         s.block_width = (config.block_width > 0).then_some(config.block_width);
         s.block_drafter_resident_bytes = engine.block_drafter_resident_bytes();
+        s.block_draft_candidates = block_draft_candidates;
         s.generation_mode = Some(
             config
                 .effective_mode(config.mtp_depth > 0, config.block_width > 0)
@@ -951,6 +1078,10 @@ fn run(
         s.adaptive_block_width = config.adaptive_block_width;
         s.sampled_speculation = config.sampled_speculation;
         s.draft_temperature = (config.draft_temperature > 0.0).then_some(config.draft_temperature);
+        s.draft_lm_head = draft_lm_head;
+        s.draft_head_identity = draft_head_identity;
+        s.draft_head_formats = draft_head_formats;
+        s.draft_head_norm_repairs = Vec::new();
         s.block_prefix_restore = bank.enabled && bank.inexact;
     });
     let mut serving = Serving::new(&engine, config, status);
@@ -1209,6 +1340,8 @@ struct Running {
     sink: Box<dyn FnMut(Event) -> bool + Send>,
     cancelled: Box<dyn Fn() -> bool + Send>,
     pressure_abort: Option<Arc<AtomicBool>>,
+    /// The per-chunk prefill guard, checked before each prefill chunk.
+    prefill_guard: Option<crate::admission::PrefillGuard>,
     /// The request's session and what the bank did for it.
     session: Option<(SessionKey, SessionOutcome)>,
     /// An image request's prompt in the bank's keyed view; `None` for text.
@@ -1238,6 +1371,9 @@ struct Serving<'a> {
     last_lookup: Option<LastLookup>,
     /// Whether the bank changed since the last report was published.
     bank_dirty: std::cell::Cell<bool>,
+    /// The last queued/postcommit memory reading (at most every 0.2 s) and
+    /// when it was taken.
+    abort_reading: Option<(Instant, crate::admission::GuardReading)>,
 }
 
 impl<'a> Serving<'a> {
@@ -1258,6 +1394,7 @@ impl<'a> Serving<'a> {
             bank: None,
             last_lookup: None,
             bank_dirty: std::cell::Cell::new(false),
+            abort_reading: None,
         }
     }
 
@@ -1473,6 +1610,9 @@ impl<'a> Serving<'a> {
         }
         self.drop_cancelled();
         self.admit();
+        self.check_queued_aborts();
+        self.check_prefill_guards();
+        self.check_postcommit_aborts();
         match self.policy.next_action(self.now()) {
             Action::Idle => {}
             Action::Prefill(id) => {
@@ -1531,6 +1671,290 @@ impl<'a> Serving<'a> {
         self.publish();
     }
 
+    /// The seat's host-memory allowance from the status the guard carries.
+    fn status_allowance(&self) -> u64 {
+        let status = self.status.read().ok();
+        let Some(status) = status.as_deref() else {
+            return 0;
+        };
+        let plan = status.memory_plan.as_ref();
+        let ram = plan
+            .map(|plan| plan.total_ram_bytes)
+            .filter(|ram| *ram > 0)
+            .or_else(|| {
+                status
+                    .memory_caps
+                    .as_ref()
+                    .map(|caps| caps.total_ram_bytes)
+                    .filter(|ram| *ram > 0)
+            });
+        let limit = status
+            .memory_caps
+            .as_ref()
+            .map(|caps| caps.memory_limit_bytes);
+        let source = status
+            .memory_caps
+            .as_ref()
+            .map(|caps| caps.memory_limit_source.as_str());
+        crate::admission::host_memory_allowance_bytes(ram, limit, source)
+    }
+
+    /// One reading for the queued/postcommit checks, at most every 0.2 s.
+    fn slow_abort_reading(&mut self, now: Instant) -> crate::admission::GuardReading {
+        if let Some((taken, reading)) = self.abort_reading.as_ref()
+            && now.saturating_duration_since(*taken) < Duration::from_millis(200)
+        {
+            return reading.clone();
+        }
+        let allowance = self.status_allowance();
+        let bank_bytes = self.bank.as_ref().map_or(0, |bank| bank.stats().bytes);
+        let reading = crate::admission::read_guard_reading(allowance, bank_bytes, 0, 0);
+        self.abort_reading = Some((now, reading.clone()));
+        reading
+    }
+
+    /// The limit and `allow_swap` the queued/postcommit abort lines use.
+    fn abort_lines(&self) -> (u64, bool) {
+        let status = self.status.read().ok();
+        let limit = status
+            .as_ref()
+            .and_then(|status| status.memory_caps.as_ref())
+            .map_or(0, |caps| caps.memory_limit_bytes);
+        let allow_swap = status.as_ref().is_some_and(|status| status.allow_swap);
+        (limit, allow_swap)
+    }
+
+    /// Fail `id` with a queued/postcommit memory abort receipt for the server
+    /// to map to its structured 507.
+    fn fail_with_abort(&mut self, id: LaneId, verdict: &crate::admission::AbortVerdict) {
+        let message = serde_json::to_string(&verdict.receipt).unwrap_or_default();
+        if let Some(mut running) = self.running.remove(&id) {
+            self.policy.remove(id, true);
+            (running.sink)(Event::Failed(format!(
+                "{}{message}",
+                crate::admission::ADMISSION_ABORT_PREFIX
+            )));
+        }
+    }
+
+    /// Queued abort: a request waiting for a lane stops before its prefill
+    /// when the engine or the Mac is already over its hard line (the pressure
+    /// abort flag and client cancels are handled in `drop_cancelled`).
+    fn check_queued_aborts(&mut self) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        let (limit, allow_swap) = self.abort_lines();
+        if allow_swap || limit == 0 {
+            return;
+        }
+        let reading = self.slow_abort_reading(Instant::now());
+        let ids: Vec<LaneId> = self
+            .waiting
+            .keys()
+            .copied()
+            .filter(|id| {
+                let Some(request) = self.waiting.get(id) else {
+                    return false;
+                };
+                let input = crate::admission::AbortInput {
+                    reading: reading.clone(),
+                    reserve_bytes: 0,
+                    limit_bytes: limit,
+                    allow_swap: false,
+                    client_cancelled: false,
+                    pressure_abort: false,
+                };
+                let _ = request;
+                matches!(
+                    crate::admission::queued_abort(&input).map(|verdict| verdict.reason),
+                    Some(
+                        crate::admission::AbortReason::EngineLimit
+                            | crate::admission::AbortReason::SystemAbortFloor
+                    )
+                )
+            })
+            .collect();
+        let input = crate::admission::AbortInput {
+            reading,
+            reserve_bytes: 0,
+            limit_bytes: limit,
+            allow_swap: false,
+            client_cancelled: false,
+            pressure_abort: false,
+        };
+        let Some(verdict) = crate::admission::queued_abort(&input) else {
+            return;
+        };
+        for id in ids {
+            if let Some(mut request) = self.waiting.remove(&id) {
+                self.policy.remove(id, true);
+                update(self.status, |s| {
+                    s.queued_requests = s.queued_requests.saturating_sub(1);
+                });
+                let message = serde_json::to_string(&verdict.receipt).unwrap_or_default();
+                (request.sink)(Event::Failed(format!(
+                    "{}{message}",
+                    crate::admission::ADMISSION_ABORT_PREFIX
+                )));
+            }
+        }
+    }
+
+    /// Per-chunk prefill guard: before each prefill step of a lane that has a
+    /// guard, read the engine and the Mac and stop the request if a line is
+    /// crossed (after one shed of the allocator pool and idle bank entries).
+    /// The engine thread never sends itself a bank command: the shed trims
+    /// the bank directly and clears MLX's pool itself.
+    fn check_prefill_guards(&mut self) {
+        let ids: Vec<LaneId> = self
+            .running
+            .iter()
+            .filter(|(_, running)| {
+                running.prefill_guard.is_some() && running.lane.abortable_by_pressure()
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let now_s = self.now().as_secs_f64();
+        let protected: BTreeSet<String> = self
+            .running
+            .values()
+            .filter_map(|running| {
+                running
+                    .session
+                    .as_ref()
+                    .map(|(_, outcome)| outcome.session_id.clone())
+            })
+            .chain(self.waiting.values().filter_map(|request| {
+                request
+                    .session
+                    .as_ref()?
+                    .named
+                    .as_ref()
+                    .map(|(session, _)| session.clone())
+            }))
+            .filter(|session| !session.is_empty())
+            .collect();
+        for id in ids {
+            let Some(mut guard) = self
+                .running
+                .get_mut(&id)
+                .and_then(|running| running.prefill_guard.take())
+            else {
+                continue;
+            };
+            let allowance = guard.host_allowance_bytes();
+            let mut read = || crate::admission::read_guard_reading(allowance, 0, 0, 0);
+            let bank = &mut self.bank;
+            let protected = protected.clone();
+            let mut shed = |verdict: &crate::admission::GuardVerdict| -> crate::admission::ShedOutcome {
+                let mut receipt = serde_json::Map::new();
+                let mut released = 0_u64;
+                let mut pool_bytes = 0_u64;
+                if let Ok((pool, cleared)) = crate::admission::release_allocator_pool() {
+                    pool_bytes = cleared;
+                    receipt.insert("pool_bytes".to_owned(), json!(pool));
+                    receipt.insert("pool_released_bytes".to_owned(), json!(cleared));
+                }
+                let target = match verdict.reason {
+                    Some(crate::admission::GuardReason::EngineLimit) => verdict
+                        .engine
+                        .map(|engine| engine.saturating_add(verdict.reserve).saturating_sub(verdict.limit)),
+                    Some(crate::admission::GuardReason::UnderAbortFloor) => {
+                        verdict.reading.as_ref().map(|reading| {
+                            verdict
+                                .abort_floor
+                                .unwrap_or(0)
+                                .saturating_add(verdict.reserve)
+                                .saturating_sub(reading.available_bytes)
+                                .saturating_sub(verdict.pool)
+                        })
+                    }
+                    _ => None,
+                };
+                receipt.insert("target_bytes".to_owned(), json!(target));
+                if let Some(engine_bank) = bank.as_mut() {
+                    let bank_bytes = engine_bank.stats().bytes;
+                    let wanted = target.unwrap_or(bank_bytes);
+                    if wanted > 0 && bank_bytes > 0 {
+                        let trim = engine_bank.trim_to_bytes(
+                            bank_bytes.saturating_sub(wanted),
+                            BankTrimReason::MemoryPressureCritical,
+                            &protected,
+                        );
+                        released = trim.bytes_before.saturating_sub(trim.bytes_after);
+                        receipt.insert("bank_entries".to_owned(), json!(trim.entries));
+                        receipt.insert(
+                            "bank_protected_entries".to_owned(),
+                            json!(trim.protected_entries),
+                        );
+                        receipt.insert("bank_freed_bytes".to_owned(), json!(released));
+                    }
+                }
+                crate::admission::ShedOutcome {
+                    released_bytes: released,
+                    pool_bytes,
+                    receipt: serde_json::Value::Object(receipt),
+                }
+            };
+            let tripped = guard.check(now_s, &mut read, &mut shed);
+            if let Some(tripped) = tripped {
+                let message = serde_json::to_string(&tripped).unwrap_or_default();
+                if let Some(mut running) = self.running.remove(&id) {
+                    self.policy.remove(id, true);
+                    (running.sink)(Event::Failed(format!(
+                        "{}{message}",
+                        crate::admission::PREFILL_SYSTEM_ABORT_PREFIX
+                    )));
+                }
+            } else if let Some(running) = self.running.get_mut(&id) {
+                running.prefill_guard = Some(guard);
+            }
+        }
+        let _ = now;
+    }
+
+    /// Postcommit abort: a running lane stops at its next step when the engine
+    /// or the Mac is past its hard line. The sustained-pressure flag keeps its
+    /// existing lane rules (only prefilling/block lanes stop); this covers the
+    /// hard engine limit and the Mac's abort floor for decode lanes too.
+    fn check_postcommit_aborts(&mut self) {
+        if self.running.is_empty() {
+            return;
+        }
+        let (limit, allow_swap) = self.abort_lines();
+        if allow_swap || limit == 0 {
+            return;
+        }
+        let reading = self.slow_abort_reading(Instant::now());
+        let input = crate::admission::AbortInput {
+            reading,
+            reserve_bytes: 0,
+            limit_bytes: limit,
+            allow_swap: false,
+            client_cancelled: false,
+            pressure_abort: false,
+        };
+        let Some(verdict) = crate::admission::postcommit_abort(&input) else {
+            return;
+        };
+        if !matches!(
+            verdict.reason,
+            crate::admission::AbortReason::EngineLimit
+                | crate::admission::AbortReason::SystemAbortFloor
+        ) {
+            return;
+        }
+        let ids: Vec<LaneId> = self.running.keys().copied().collect();
+        for id in ids {
+            self.fail_with_abort(id, &verdict);
+        }
+    }
+
     fn drop_cancelled(&mut self) {
         // The guard's sustained-critical abort arms a flag every request
         // carries. It stops prefill chunks and block-drafter decode rounds
@@ -1571,6 +1995,29 @@ impl<'a> Serving<'a> {
                 (request.sink)(Event::Done(cancelled_before_start()));
             }
         }
+        // A request waiting for a lane whose pressure abort is armed stops
+        // here, before it ever prefills, with the same 507 sentinel a running
+        // prefill gets (the queued abort check).
+        let waiting_pressure: Vec<LaneId> = self
+            .waiting
+            .iter()
+            .filter(|(_, request)| {
+                request
+                    .pressure_abort
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for id in waiting_pressure {
+            if let Some(mut request) = self.waiting.remove(&id) {
+                self.policy.remove(id, true);
+                update(self.status, |s| {
+                    s.queued_requests = s.queued_requests.saturating_sub(1);
+                });
+                (request.sink)(Event::Failed(PRESSURE_ABORT_SENTINEL.to_owned()));
+            }
+        }
         let running: Vec<LaneId> = self
             .running
             .iter()
@@ -1602,7 +2049,14 @@ impl<'a> Serving<'a> {
                 .stop_ids
                 .take()
                 .unwrap_or_else(|| self.engine.stop_ids().clone());
-            let mode = self.mode(&request);
+            let mode = match self.mode(&request, &stop_ids) {
+                Ok(mode) => mode,
+                Err(error) => {
+                    self.policy.remove(id, true);
+                    (request.sink)(Event::Failed(error.to_string()));
+                    continue;
+                }
+            };
             let vision = request
                 .vision
                 .take()
@@ -1626,6 +2080,8 @@ impl<'a> Serving<'a> {
                 self.bank_lookup(lookup, request.session.take(), &mode)
             };
             let policy = request.policy.take();
+            let prefill_guard = request.prefill_guard.take();
+            let prefill_chunk = request.prefill_chunk_tokens;
             let started = vision
                 .and_then(|vision| {
                     self.engine
@@ -1639,7 +2095,10 @@ impl<'a> Serving<'a> {
                         )
                         .and_then(|lane| lane.with_vision(vision))
                 })
-                .map(|lane| {
+                .map(|mut lane| {
+                    if let Some(chunk) = prefill_chunk {
+                        lane.set_prefill_width(chunk);
+                    }
                     lane.with_first_logprobs(request.logprobs_top_k)
                         .with_policy(policy)
                 });
@@ -1656,6 +2115,7 @@ impl<'a> Serving<'a> {
                             sink: request.sink,
                             cancelled: request.cancelled,
                             pressure_abort: request.pressure_abort,
+                            prefill_guard,
                             session,
                             keyed,
                         },
@@ -1734,20 +2194,49 @@ impl<'a> Serving<'a> {
     /// drafter (a sampling policy caps their drafts); sampled ones draft
     /// only under sampled speculation; the rest, and
     /// any that asked for logprobs, decode one token at a time
-    /// (`EngineConfig::lane_mode`).
-    fn mode(&self, request: &Request) -> LaneMode {
+    /// (`EngineConfig::lane_mode`). A `response_format`-constrained request
+    /// always takes the one-token AR lane, with the grammar bound to its
+    /// sampler; its verify rows would otherwise go unmasked.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the constraint cannot be bound (a non-ByteLevel
+    /// tokenizer) or is combined with a combination this server refuses
+    /// (scoring, or first-token logprobs).
+    fn mode(&self, request: &Request, stop_ids: &BTreeSet<i64>) -> Result<LaneMode> {
         if let Some(top_k) = request.score_top_k {
-            return LaneMode::Score(top_k);
+            if request.constraint.is_some() {
+                return Err(Error::Request(
+                    "response_format constrained decoding cannot be combined with prompt scoring"
+                        .into(),
+                ));
+            }
+            return Ok(LaneMode::Score(top_k));
         }
-        self.config.lane_mode(
-            Sampler::new(request.sampling),
+        let sampler = Sampler::new(request.sampling);
+        if let Some(spec) = &request.constraint {
+            if request.logprobs_top_k.is_some() {
+                return Err(Error::Request(
+                    "response_format constrained decoding cannot be combined with logprobs".into(),
+                ));
+            }
+            let constraint = crate::constrained::ConstraintRuntime::new(
+                spec,
+                self.engine.tokenizer(),
+                &request.prompt,
+                stop_ids,
+            )?;
+            return Ok(LaneMode::OneToken(sampler.with_constraint(constraint)));
+        }
+        Ok(self.config.lane_mode(
+            sampler,
             request.prompt.len(),
             request.logprobs_top_k.is_some(),
             Drafters {
                 block: self.engine.block_size().is_some(),
                 mtp: self.engine.mtp_enabled(),
             },
-        )
+        ))
     }
 
     /// One step of lane `id`; the prompt tokens it ran, unless it failed.
@@ -1923,6 +2412,15 @@ impl<'a> Serving<'a> {
             .speculation
             .as_ref()
             .and_then(|stats| stats.acceptance_rate());
+        // A block request's widths: Python's settings report the last
+        // request's dominant width as `block_draft_width` and its counts in
+        // `smode_runtime.last_verify_width_counts`. MTP rounds carry no
+        // verify-width counts and leave the last block request's readings.
+        let width_counts = generation
+            .speculation
+            .as_ref()
+            .map(|stats| stats.verify_width_counts.clone())
+            .filter(|counts| !counts.is_empty());
         update(self.status, |s| {
             s.requests_served += 1;
             if acceptance.is_some() {
@@ -1931,6 +2429,10 @@ impl<'a> Serving<'a> {
             s.tokens_generated += u64::try_from(count).unwrap_or(u64::MAX);
             s.last_decode_tokens_per_second = decode;
             s.last_prefill_tokens_per_second = prefill;
+            if let Some(counts) = width_counts {
+                s.active_block_width = dominant_width(&counts);
+                s.last_verify_width_counts = counts;
+            }
         });
         sink(Event::Done(generation));
     }
@@ -2014,8 +2516,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        DraftMode, Drafters, EngineConfig, Job, LONG_CONTEXT_ROWS, LONG_CONTEXT_TOKENS,
-        RecvTimeoutError, next_job, trace_switch,
+        BTreeMap, DraftMode, Drafters, EngineConfig, EngineStatus, Job, LONG_CONTEXT_ROWS,
+        LONG_CONTEXT_TOKENS, RecvTimeoutError, block_width_candidates, dominant_width, next_job,
+        trace_switch,
     };
     use crate::memory::Keepalive;
     use crate::{LaneMode, Sampler, SamplingParams};
@@ -2346,5 +2849,76 @@ mod tests {
         assert_eq!(base.effective_mode(true, false), DraftMode::Mtp);
         assert_eq!(base.effective_mode(false, false), DraftMode::Ar);
         assert_eq!(ar.effective_mode(true, true), DraftMode::Ar);
+    }
+
+    /// The production width policy reports the cost controller's pair at
+    /// width 8, while an explicit fixed width keeps its single candidate and
+    /// `--adaptive-block-width` keeps its capped pair.
+    #[test]
+    fn the_block_width_policy_reports_its_candidates() {
+        assert_eq!(block_width_candidates(8, false, true), vec![4, 8]);
+        assert_eq!(block_width_candidates(8, false, false), vec![8]);
+        assert_eq!(block_width_candidates(8, true, false), vec![4, 8]);
+        assert_eq!(block_width_candidates(6, true, false), vec![4, 6]);
+        assert_eq!(block_width_candidates(4, false, true), vec![4]);
+        assert!(block_width_candidates(0, false, true).is_empty());
+    }
+
+    #[test]
+    fn a_requests_dominant_width_breaks_ties_to_the_wider() {
+        let mut counts = BTreeMap::new();
+        assert_eq!(dominant_width(&counts), None);
+        counts.insert(4, 1);
+        counts.insert(8, 2);
+        assert_eq!(dominant_width(&counts), Some(8));
+        counts.insert(4, 2);
+        assert_eq!(dominant_width(&counts), Some(8), "a tie goes to the wider");
+        counts.insert(4, 3);
+        assert_eq!(dominant_width(&counts), Some(4));
+    }
+
+    /// `/health` carries Python's draft-head receipt fields at the top level,
+    /// including the not-installed shape a runtime with no drafter reports.
+    #[test]
+    fn draft_head_health_fields_follow_pythons_health() {
+        let installed: EngineStatus = serde_json::from_value(serde_json::json!({
+            "state": "ready",
+            "pack": "/packs/q",
+            "draft_lm_head": {
+                "original": {"bits": 8, "group_size": 64, "mode": "affine",
+                             "weight_shape": [248320, 512], "scales_shape": [248320, 32]},
+                "draft_only": {"bits": 4, "group_size": 64, "mode": "affine",
+                               "weight_shape": [248320, 256], "scales_shape": [248320, 32]},
+                "frspec": {"installed": true, "n": 65536}
+            },
+            "draft_head_identity": "dc350fd786120c26",
+            "draft_head_formats": {"bfloat16": 10, "8-bit affine, group 64": 8},
+            "draft_head_norm_repairs": []
+        }))
+        .expect("a status with the draft-head receipt");
+        let fields = installed.draft_head_health_fields();
+        assert_eq!(fields["draft_lm_head"]["frspec"]["n"], 65_536);
+        assert_eq!(fields["draft_head_identity"], "dc350fd786120c26");
+        assert_eq!(fields["draft_head_formats"]["8-bit affine, group 64"], 8);
+        assert_eq!(fields["draft_head_norm_repairs"], serde_json::json!([]));
+        let empty: EngineStatus =
+            serde_json::from_value(serde_json::json!({"state": "ready", "pack": "/packs/q"}))
+                .expect("a status without a drafter");
+        assert_eq!(
+            empty.draft_head_health_fields()["draft_lm_head"]["installed"],
+            false
+        );
+        assert_eq!(
+            empty.draft_head_health_fields()["draft_lm_head"]["reason"],
+            "mtp_disabled"
+        );
+        let loading: EngineStatus = serde_json::from_value(serde_json::json!({
+            "state": "loading", "pack": "/packs/q"
+        }))
+        .expect("a loading status");
+        assert_eq!(
+            loading.draft_head_health_fields()["draft_lm_head"],
+            serde_json::Value::Null
+        );
     }
 }

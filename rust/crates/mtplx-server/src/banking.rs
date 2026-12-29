@@ -139,6 +139,17 @@ impl Sessions {
         count
     }
 
+    /// The ids every remembered session committed last, keyed by session.
+    ///
+    /// The engine's bank report carries no entry tokens, so the memory
+    /// admission maps a bank entry's session to its last committed turn here
+    /// when it estimates what a restore will reuse and which entry to
+    /// protect. Sessions from an inherited cache or before a restart have no
+    /// entry and are treated as potential restore sources.
+    pub(crate) fn committed_tokens(&self) -> HashMap<String, Vec<i64>> {
+        self.committed.clone()
+    }
+
     /// The ids `session` committed last.
     #[cfg(test)]
     pub(crate) fn committed_ids(&self, session: &str) -> Option<&[i64]> {

@@ -402,15 +402,10 @@ fn main() -> Result<ExitCode> {
                 &mtplx_models::local::model_root(model_dir.as_deref()),
             )?;
             let has_block = pack.join("block_drafter/config.json").is_file();
-            let (mtp_depth, mut block_width) =
+            let (mtp_depth, block_width) =
                 production.effective_drafters(mtp_depth, block_width)?;
-            let mut adaptive_block_width = adaptive_block_width;
-            if block_width == 0
-                && let Some(width) = production.auto_block_width(has_block)
-            {
-                block_width = width;
-                adaptive_block_width = true;
-            }
+            let width_policy =
+                production.block_width_policy(has_block, block_width, adaptive_block_width);
             let mode = production.draft_mode();
             let sampled_speculation =
                 sampled_speculation || production.sampled_speculation_default();
@@ -444,15 +439,16 @@ fn main() -> Result<ExitCode> {
                 },
                 config: mtplx_engine::EngineConfig {
                     mtp_depth,
-                    block_width,
+                    block_width: width_policy.width,
                     mode,
-                    adaptive_block_width,
+                    adaptive_block_width: width_policy.adaptive_cap,
                     sampled_speculation,
                     draft_temperature,
                     warmup_tokens,
                     batching: mtplx_engine::DecodeBatching::from_env(),
                     scheduler,
                 },
+                depth_controller: width_policy.depth_controller,
                 thermal_poll: enable_thermal_poll,
                 telemetry_file,
                 telemetry_file_interval: std::time::Duration::from_secs_f64(
@@ -553,6 +549,9 @@ struct ServeOptions<'a> {
     telemetry_file_interval: std::time::Duration,
     production: &'a production_flags::ProductionFlags,
     auth: &'a serve_auth::ServeAuthArgs,
+    /// Arm the engine's cost/acceptance block-width controller for sampled
+    /// requests; the production auto width asks for it.
+    depth_controller: bool,
 }
 
 fn serve(options: ServeOptions<'_>) -> Result<()> {
@@ -568,11 +567,13 @@ fn serve(options: ServeOptions<'_>) -> Result<()> {
         telemetry_file_interval,
         production,
         auth,
+        depth_controller,
     } = options;
     production.validate().context("production flags")?;
     production
         .apply_environment()
         .context("applying the production environment")?;
+    production.apply_depth_controller(depth_controller);
     let startup_settings = production
         .startup_settings(config.draft_temperature)
         .context("the production startup settings")?;

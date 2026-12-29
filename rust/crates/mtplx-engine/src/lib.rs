@@ -16,10 +16,12 @@
 
 mod bank;
 mod block;
+mod constrained;
 mod copy;
 mod depth;
 mod handle;
 mod lane;
+pub mod admission;
 pub mod memory;
 pub mod memory_plan;
 mod mtp;
@@ -75,7 +77,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mtplx_bank::spans::{
-    CHUNK_SIZE_ENV, DENSE_ENV, PrefillWidth, REPAGE_ENV, TAIL_COALESCE_ENV, tail_headroom_ok,
+    CHUNK_SIZE_ENV, DENSE_ENV, PrefillWidth, REPAGE_ENV, TAIL_COALESCE_ENV, WIDE_BILL_ENV,
+    WIDE_CHUNK_ENV, WIDE_MID_RUNG_ENV, WIDE_PRESSURE_ENV, WideBillGeometry, WidePrefill,
+    resolve_prefill_width as resolve_wide_prefill_width,
+    step_prefill_width as step_wide_prefill_width, tail_headroom_ok,
 };
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
@@ -105,12 +110,117 @@ pub fn prefill_width_from_env() -> PrefillWidth {
     )
 }
 
+/// The wide-prefill knobs the environment asks for, read the way Python's
+/// production profile resolves them. An unset `MTPLX_QWEN4_PREFILL_WIDE_CHUNK`
+/// resolves to the production 4,096 under `--profile turbo` (which publishes
+/// `MTPLX_RS_PROFILE=turbo`); Python's bare environment reads 0 because its
+/// profile stamps the variable, so a non-turbo launch stays at the 2,048 base.
+#[must_use]
+pub fn wide_prefill_from_env() -> WidePrefill {
+    WidePrefill::from_env_vars(
+        std::env::var(WIDE_CHUNK_ENV).ok().as_deref(),
+        std::env::var("MTPLX_RS_PROFILE").ok().as_deref(),
+        std::env::var(WIDE_MID_RUNG_ENV).ok().as_deref(),
+        std::env::var(WIDE_PRESSURE_ENV).ok().as_deref(),
+    )
+}
+
+/// The itemized wide-prefill bill's geometry for a loaded Qwen4 model:
+/// Python's `_qwen4_fixed_m4_promotion_bytes_per_token` KV terms, the dense
+/// score plane per row-key, the forward's own transient, the pre-conv stream
+/// bytes when the mid-loop eval is off, and whether the sparse prefill lane
+/// bounds the dense score plane.
+fn wide_bill_geometry(model: &Model) -> WideBillGeometry {
+    let text = &model.config().text;
+    let n_qsa = text
+        .layer_types
+        .iter()
+        .filter(|kind| **kind == mtplx_qwen4::config::LayerType::FullAttention)
+        .count() as u64;
+    let n_gdn = text.layer_types.len() as u64 - n_qsa;
+    let kv_heads = u64::try_from(text.num_key_value_heads).unwrap_or(0);
+    let head_dim = u64::try_from(text.head_dim).unwrap_or(0);
+    // Python's `_qwen4_text_args` defaults: indexer head width 128 and
+    // compress ratio 4 when the config omits them.
+    let indexer_dim = u64::try_from(text.indexer_head_dim)
+        .ok()
+        .filter(|&dim| dim > 0)
+        .unwrap_or(128);
+    let ratio = u64::try_from(text.indexer_compress_ratio)
+        .ok()
+        .filter(|&ratio| ratio > 0)
+        .unwrap_or(4);
+    let kv_bytes_per_token = n_qsa.saturating_mul(
+        2 * kv_heads * head_dim * 2 + indexer_dim * 2 + (indexer_dim * 2) / ratio,
+    );
+    let dense_bytes_per_row_key =
+        2 * u64::try_from(text.num_attention_heads).unwrap_or(0) + 7;
+    let hidden = u64::try_from(text.hidden_size).unwrap_or(0);
+    let streams = u64::try_from(text.hc_count).unwrap_or(1);
+    let conv_dim = 2
+        * u64::try_from(text.linear_num_key_heads).unwrap_or(0)
+        * u64::try_from(text.linear_key_head_dim).unwrap_or(0)
+        + u64::try_from(text.linear_num_value_heads).unwrap_or(0)
+            * u64::try_from(text.linear_value_head_dim).unwrap_or(0);
+    let ple_layers = text.ple_layer_ids.len() as u64;
+    let pinned_bytes_per_row = 2 * n_gdn.saturating_mul(conv_dim)
+        + 2 * ple_layers.saturating_mul(hidden.saturating_mul(streams));
+    // Python's `prefill_midloop_eval_setting() > 0`: unset or empty takes the
+    // 4-layer default (armed), explicit `off`/`false`/`no` or a non-positive
+    // interval disarms it, and an unparseable value takes the default.
+    let midloop_armed = std::env::var("MTPLX_QWEN4_PREFILL_MIDLOOP_EVAL")
+        .ok()
+        .map_or(true, |raw| {
+            let text = raw.trim().to_ascii_lowercase();
+            if text.is_empty() {
+                true
+            } else if matches!(text.as_str(), "off" | "false" | "no") {
+                false
+            } else {
+                text.parse::<i64>().map_or(true, |layers| layers > 0)
+            }
+        });
+    let flat_rollback = std::env::var(WIDE_BILL_ENV)
+        .ok()
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("flat"));
+    // Python's `_qwen4_prefill_geometry` returns `None` (the flat bill) when
+    // the pack exposes no QSA layer or no recurrent conv geometry.
+    let flat_bill = flat_rollback || n_qsa == 0 || conv_dim == 0;
+    WideBillGeometry {
+        kv_bytes_per_token,
+        dense_bytes_per_row_key,
+        forward_bytes_per_row: 512 * 1024,
+        fixed_bytes: 1 << 30,
+        pinned_bytes_per_row,
+        sparse_prefill: mtplx_qwen4::qsa_lanes::sparse_prefill_enabled(),
+        midloop_armed,
+        flat_bill,
+    }
+}
+
 /// Whether a tail merge of `extra_rows` into the final chunk fits the
 /// machine's headroom (Python's `_tail_coalesce_headroom_ok`): unknown RAM
 /// merges, else the merge needs the room Python's rule asks for.
 pub(crate) fn merge_fits(extra_rows: usize) -> bool {
     let (ram, active) = crate::bank::memory();
     memory::merge_headroom(ram, active).is_none_or(|bytes| tail_headroom_ok(extra_rows, bytes))
+}
+
+/// The live MLX allocator bytes and the configured memory limit, in bytes.
+/// A zero limit means the allocator has no readable limit: the wide gate
+/// then grants the widest rung, as Python does when the Metal limit is
+/// unknown.
+fn wide_memory() -> (u64, u64) {
+    let read = |value: std::result::Result<usize, mtplx_mlx::mlx_rs::error::Exception>| {
+        value
+            .ok()
+            .and_then(|bytes| u64::try_from(bytes).ok())
+            .unwrap_or(0)
+    };
+    (
+        read(mtplx_mlx::mlx_rs::memory::active_memory()),
+        read(mtplx_mlx::mlx_rs::memory::memory_limit()),
+    )
 }
 
 /// Errors of the engine.
@@ -230,6 +340,8 @@ pub struct Engine {
     model_max_context: usize,
     context_explicit: bool,
     prefill_width: PrefillWidth,
+    wide_prefill: WidePrefill,
+    wide_geometry: WideBillGeometry,
     unread: Vec<String>,
     /// The image path: the vision contract, the lazy tower and its row cache.
     vision: std::cell::RefCell<vision::Vision>,
@@ -370,6 +482,8 @@ impl Engine {
         let context_explicit = context_limit_requested(setting.as_deref());
         let context_limit = context_limit_from(setting.as_deref(), model_max)?;
         let prefill_width = prefill_width_from_env();
+        let wide_prefill = wide_prefill_from_env();
+        let wide_geometry = wide_bill_geometry(&model);
         Ok(Self {
             model,
             tokenizer,
@@ -379,6 +493,8 @@ impl Engine {
             model_max_context: model_max,
             context_explicit,
             prefill_width,
+            wide_prefill,
+            wide_geometry,
             unread: report.unused,
             vision: std::cell::RefCell::default(),
         })
@@ -516,11 +632,120 @@ impl Engine {
         self.context_limit = limit;
     }
 
-    /// The width the engine's prefill runs at: the environment's knobs,
-    /// resolved once at load ([`prefill_width_from_env`]).
+    /// The base width the engine's prefill would run at: the environment's
+    /// width knobs, resolved once at load ([`prefill_width_from_env`]). A
+    /// request longer than 2,048 tokens may run wider through
+    /// [`Engine::prefill_width_for`].
     #[must_use]
     pub fn prefill_width(&self) -> PrefillWidth {
         self.prefill_width
+    }
+
+    /// The wide-prefill knobs resolved at load.
+    #[must_use]
+    pub fn wide_prefill(&self) -> WidePrefill {
+        self.wide_prefill
+    }
+
+    /// The wide bill's geometry for this engine: the load-time geometry plus
+    /// Python's MTP term when the draft head is attached (it may be loaded
+    /// after the engine, as `enable_mtp` does).
+    fn wide_bill_for(&self) -> WideBillGeometry {
+        if !self.model.has_mtp() {
+            return self.wide_geometry;
+        }
+        let text = &self.model.config().text;
+        let n_qsa = text
+            .layer_types
+            .iter()
+            .filter(|kind| **kind == mtplx_qwen4::config::LayerType::FullAttention)
+            .count() as u64;
+        let hidden = u64::try_from(text.hidden_size).unwrap_or(0);
+        self.wide_geometry.with_mtp(n_qsa, hidden)
+    }
+
+    /// The prefill width a request of `prompt_tokens` runs at: the base plan,
+    /// or the widest wide rung its memory bill fits (Python's per-request
+    /// `qwen4_wide_prefill_chunk_tokens`, 4,096 rows on the production
+    /// profile above 2,048 tokens). The allocator cache is released once and
+    /// the bill retried, as Python does, when memory first says no.
+    #[must_use]
+    pub fn prefill_width_for(&self, prompt_tokens: usize) -> PrefillWidth {
+        let base = self.prefill_width;
+        if self
+            .wide_prefill
+            .prompt_rungs(prompt_tokens, base.pinned)
+            .is_empty()
+        {
+            return base;
+        }
+        let geometry = self.wide_bill_for();
+        let (live, limit) = wide_memory();
+        let resolved = resolve_wide_prefill_width(
+            base,
+            prompt_tokens,
+            self.wide_prefill,
+            &geometry,
+            live,
+            limit,
+        );
+        if resolved.chunk > base.chunk || limit == 0 || live == 0 {
+            return resolved;
+        }
+        if mtplx_mlx::mlx_rs::memory::clear_cache().is_ok() {
+            let (live, _) = wide_memory();
+            return resolve_wide_prefill_width(
+                base,
+                prompt_tokens,
+                self.wide_prefill,
+                &geometry,
+                live,
+                limit,
+            );
+        }
+        resolved
+    }
+
+    /// Re-prices a granted wide width at a chunk boundary
+    /// (Python's `PrefillWidthSteps`): stays at `current` while it fits,
+    /// steps down to a narrower rung or the pinned base when it does not.
+    #[must_use]
+    pub(crate) fn step_prefill_width_for(
+        &self,
+        current: PrefillWidth,
+        prompt_tokens: usize,
+    ) -> PrefillWidth {
+        let base = self.prefill_width;
+        if current.chunk <= base.chunk {
+            return current;
+        }
+        let geometry = self.wide_bill_for();
+        let (live, limit) = wide_memory();
+        let stepped = step_wide_prefill_width(
+            current,
+            base,
+            prompt_tokens,
+            self.wide_prefill,
+            &geometry,
+            live,
+            limit,
+        );
+        if stepped.chunk == current.chunk || limit == 0 || live == 0 {
+            return stepped;
+        }
+        if mtplx_mlx::mlx_rs::memory::clear_cache().is_ok() {
+            let (live, _) = wide_memory();
+            return step_wide_prefill_width(
+                current,
+                base,
+                prompt_tokens,
+                self.wide_prefill,
+                &geometry,
+                live,
+                limit,
+            );
+        }
+        stepped
     }
 
     /// Generate from `prompt` with `sampler`, calling `on_token` with each new

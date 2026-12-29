@@ -123,6 +123,21 @@ struct ReplayProfileStep {
   uint64_t wall_ns;
 };
 
+struct ReplayRunStats {
+  uint64_t launches;
+  uint64_t command_buffers;
+  uint64_t encode_ns;
+  uint64_t gpu_ns;
+  uint64_t wall_ns;
+  uint64_t prepare_ns;
+  uint64_t cpu_ns;
+  uint64_t wait_ns;
+  uint64_t binds;
+  uint64_t binds_skipped;
+  uint64_t passes;
+  uint64_t barriers;
+};
+
 void replay_message_free(char* message);
 
 // Hooks MLX's Metal encoder for the life of the process.  Safe to call again.
@@ -160,6 +175,24 @@ char* replay_native_apply(
     const void* stream,
     void** outputs,
     size_t outputs_len);
+
+// Async form: submit commits the launches and returns; collect waits at most
+// `timeout_ns` for completion.  `status` is 0 for outputs written, 1 for still
+// pending, 2 for an error.  Only the native executor has a flight.
+char* replay_native_submit(
+    const void* program,
+    const void* const* inputs,
+    size_t inputs_len,
+    const void* stream);
+char* replay_native_collect(
+    const void* program,
+    void** outputs,
+    size_t outputs_len,
+    uint64_t timeout_ns,
+    int32_t* status);
+void replay_native_give_up(const void* program);
+bool replay_native_in_flight(const void* program);
+void replay_native_last_stats(const void* program, ReplayRunStats* out);
 
 // The program's outputs as unevaluated MLX arrays over `inputs`: one operation in MLX's graph, which copies an input
 // that does not lie in rows before its own launches.  `outputs` receives one new mlx_array context for each output, owned by

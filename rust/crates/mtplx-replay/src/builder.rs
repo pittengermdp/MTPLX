@@ -1,8 +1,9 @@
 //! From a recording to a program: the rules of `mtplx/engine/builder.py`.
 //!
 //! Every buffer a launch touches gets one [`Role`]. A recording that a replay could not reproduce is refused, with
-//! a short code and the launch that caused it. Two rules are stricter than Python's: a program never writes into an
-//! input, and a buffer too large for the recorder to copy has to be declared or pinned.
+//! a short code and the launch that caused it. A declared input may be written only when it is the sole input in
+//! its buffer (a donated state bank, as Python's builder allows); a buffer too large for the recorder to copy still
+//! has to be declared or pinned.
 
 use std::collections::{HashMap, HashSet};
 
@@ -234,15 +235,12 @@ impl Builder<'_> {
         let buffer = &self.recording.buffers[seen];
         let written = self.uses.written.get(&seen).copied();
         let role = if let Some(&index) = self.inputs_at.get(&buffer.pointer) {
-            if let Some(position) = written {
-                return Err(refuse(
-                    "input_written",
-                    format!(
-                        "{} can write input {index}",
-                        label(self.recording, position)
-                    ),
-                ));
-            }
+            // Inputs are unique in their buffers (`inputs_at` refuses a
+            // shared one). A write into a declared input is a donated bank:
+            // the program updates the caller's buffer in place and any output
+            // over it is declared through `outputs`' alias below. The native
+            // executor enforces sole ownership before a run; `Site` checks a
+            // donated program on private copies.
             Role::Input { index }
         } else if let Some(slot) = (self.request.pin_slot)(buffer.pointer) {
             if let Some(position) = written {
@@ -462,7 +460,7 @@ fn check_program(program: &Program) -> Result<(), Refusal> {
                 Role::Work { start: None } if !writes && !written.contains(&buffer) => {
                     return broken("working memory is read before anything wrote it");
                 }
-                Role::Input { .. } | Role::Pinned { .. } | Role::Const(_) if writes => {
+                Role::Pinned { .. } | Role::Const(_) if writes => {
                     return broken("a fixed buffer is written");
                 }
                 _ => {}

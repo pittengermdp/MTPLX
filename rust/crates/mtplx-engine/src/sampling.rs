@@ -17,6 +17,7 @@ use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::narrow;
 use serde::{Deserialize, Serialize};
 
+use crate::constrained::ConstraintRuntime;
 use crate::policy::Overlay;
 use crate::{Error, Result};
 use mtplx_qwen4::DraftRow;
@@ -138,6 +139,10 @@ pub struct Sampler {
     mass: Vec<f64>,
     /// The id index `mass` is ranked through, kept for the same reason.
     rank: Vec<u32>,
+    /// A `response_format` grammar, when the request is constrained. Every
+    /// sampled row is masked by it before the greedy or sampled draw and the
+    /// chosen token advances it.
+    constraint: Option<ConstraintRuntime>,
 }
 
 impl Sampler {
@@ -156,13 +161,34 @@ impl Sampler {
             state: seed,
             mass: Vec::new(),
             rank: Vec::new(),
+            constraint: None,
         }
     }
 
-    /// Whether this sampler decodes greedily.
+    /// A sampler for `params` bounded by `constraint`: each draw sees only
+    /// the tokens the grammar allows and advances the grammar with the token
+    /// it chose. A constrained request is a one-token (AR) lane; speculative
+    /// rounds refuse a constrained sampler rather than verifying unmasked
+    /// rows.
+    #[must_use]
+    pub(crate) fn with_constraint(mut self, constraint: ConstraintRuntime) -> Self {
+        self.constraint = Some(constraint);
+        self
+    }
+
+    /// Whether this sampler decodes greedily. A constrained sampler is not
+    /// the plain argmax path: its mask must be applied before the draw, so
+    /// callers must not use the fused unmasked pick.
     #[must_use]
     pub fn is_greedy(&self) -> bool {
-        self.params.temperature <= 0.0
+        self.params.temperature <= 0.0 && self.constraint.is_none()
+    }
+
+    /// Whether a `response_format` grammar bounds this sampler's draws.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn is_constrained(&self) -> bool {
+        self.constraint.is_some()
     }
 
     /// splitmix64.
@@ -202,6 +228,9 @@ impl Sampler {
     /// Fails when MLX fails, the logits are not finite, or the overlay names
     /// an id outside the vocabulary.
     pub fn sample_with(&mut self, logits: &Array, overlay: Option<&Overlay>) -> Result<i64> {
+        if self.constraint.is_some() {
+            return self.sample_constrained(logits, overlay);
+        }
         if self.is_greedy() {
             return match overlay {
                 None => greedy(logits),
@@ -225,6 +254,49 @@ impl Sampler {
         };
         let dist = self.distribution(values)?;
         Ok(dist.draw(self.uniform()))
+    }
+
+    /// A constrained draw: read the row to the host, apply the steering
+    /// overlay and the grammar mask (illegal tokens become `-inf`, which
+    /// survives every downstream shaping step), draw greedily or from the
+    /// processed distribution, then advance the grammar with the token the
+    /// draw chose. The mask hits before temperature/top-p/top-k, as Python's
+    /// `GrammarConstraint.mask_logits_row` does.
+    fn sample_constrained(&mut self, logits: &Array, overlay: Option<&Overlay>) -> Result<i64> {
+        let vocab = logits.shape()[logits.ndim() - 1];
+        let rows = logits.reshape(&[-1, vocab])?;
+        let last = rows
+            .take_axis(Array::from_int(rows.shape()[0] - 1), 0)?
+            .as_dtype(Dtype::Float32)?;
+        last.eval()?;
+        let raw: &[f32] = last.as_slice();
+        let overlaid;
+        let values: &[f32] = match overlay {
+            None => raw,
+            Some(overlay) => {
+                overlaid = overlaid_row(raw, overlay)?;
+                &overlaid
+            }
+        };
+        let masked = self
+            .constraint
+            .as_mut()
+            .ok_or_else(|| Error::Request("no constrained grammar on this sampler".into()))?
+            .mask(values)?;
+        let token = if self.params.temperature <= 0.0 {
+            if !masked.iter().any(|value| value.is_finite()) {
+                return Err(Error::Request("non-finite logits".into()));
+            }
+            first_max(&masked)?
+        } else {
+            let dist = self.distribution(&masked)?;
+            dist.draw(self.uniform())
+        };
+        self.constraint
+            .as_mut()
+            .ok_or_else(|| Error::Request("no constrained grammar on this sampler".into()))?
+            .advance(token)?;
+        Ok(token)
     }
 
     /// The processed distribution of a raw logits row: `mtplx.sampling`'s
@@ -264,6 +336,11 @@ impl Sampler {
         logits: &Array,
         overlay: Option<&Overlay>,
     ) -> Result<Distribution> {
+        if self.constraint.is_some() {
+            return Err(Error::Request(
+                "constrained decoding does not support speculative distribution reads".into(),
+            ));
+        }
         let vocab = logits.shape()[logits.ndim() - 1];
         let rows = logits.reshape(&[-1, vocab])?;
         let last = rows
@@ -320,6 +397,11 @@ impl Sampler {
     ///
     /// As [`Sampler::row_distributions`].
     pub(crate) fn row_reads(&self, logits: &Array, rows: usize) -> Result<RowReads> {
+        if self.constraint.is_some() {
+            return Err(Error::Request(
+                "constrained decoding does not support speculative verify rows".into(),
+            ));
+        }
         let top_k = self.params.top_k;
         if top_k == 0 {
             return Err(Error::Request(
@@ -913,5 +995,103 @@ mod tests {
 
     fn vocab_i32(n: usize) -> i32 {
         i32::try_from(n).unwrap_or(1)
+    }
+
+    /// Tokens for the constrained sampler tests: `{`, `}`, `"a"`, `:`, `1`
+    /// and a special stop token.
+    fn constraint_tokens() -> Vec<(&'static [u8], bool)> {
+        vec![
+            (b"{".as_slice(), false),
+            (b"}".as_slice(), false),
+            (b"\"a\"".as_slice(), false),
+            (b":".as_slice(), false),
+            (b"1".as_slice(), false),
+            (b"<end>".as_slice(), true),
+        ]
+    }
+
+    fn constrained_sampler(greedy: bool) -> Sampler {
+        let spec = mtplx_api::constrained::parse_response_format(Some(
+            &serde_json::json!({"type": "json_object"}),
+        ))
+        .expect("parses")
+        .expect("a constraint");
+        let runtime =
+            crate::constrained::ConstraintRuntime::for_test(&spec, &constraint_tokens(), &[5]);
+        Sampler::new(SamplingParams {
+            temperature: if greedy { 0.0 } else { 1.0 },
+            top_p: 1.0,
+            top_k: 0,
+            seed: Some(17),
+        })
+        .with_constraint(runtime)
+    }
+
+    #[test]
+    fn constrained_greedy_ignores_illegal_logits_and_walks_the_grammar() {
+        let mut sampler = constrained_sampler(true);
+        assert!(!sampler.is_greedy());
+        assert!(sampler.is_constrained());
+        // Each row's biggest logit belongs to an illegal token; only the
+        // grammar-legal token may be chosen.
+        let rows: [[f32; 6]; 6] = [
+            [0.1, 9.0, 8.0, 7.0, 6.0, 5.0], // only `{`
+            [0.0, 1.0, 8.0, 9.0, 6.0, 5.0], // `}` or `"a"`
+            [9.0, 9.0, 9.0, 1.0, 9.0, 9.0], // only `:`
+            [0.0, 9.0, 0.0, 9.0, 5.0, 9.0], // `{`, `"a"` or `1`; `1` wins
+            // `}` closes the value; `1` is still legal because it extends
+            // the number, so the mask must allow both and greedy takes `}`.
+            [9.0, 2.0, 9.0, 9.0, 0.5, 9.0],
+            [9.0, 9.0, 9.0, 9.0, 9.0, 1.0], // only the stop token
+        ];
+        let expected = [0i64, 2, 3, 4, 1, 5];
+        for (row, want) in rows.iter().zip(expected) {
+            let logits = Array::from_slice(row, &[1, 1, 6]);
+            assert_eq!(
+                sampler.sample(&logits).ok(),
+                Some(want),
+                "row {row:?} should choose token {want}"
+            );
+        }
+        // After the stop token the grammar is finished and refuses another
+        // draw rather than emitting free text.
+        let logits = Array::from_slice(&[0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0], &[1, 1, 6]);
+        assert!(sampler.sample(&logits).is_err());
+    }
+
+    #[test]
+    fn constrained_sampled_draws_only_legal_tokens() {
+        for seed in 0..16u64 {
+            let spec = mtplx_api::constrained::parse_response_format(Some(
+                &serde_json::json!({"type": "json_object"}),
+            ))
+            .expect("parses")
+            .expect("a constraint");
+            let runtime =
+                crate::constrained::ConstraintRuntime::for_test(&spec, &constraint_tokens(), &[5]);
+            let mut sampler = Sampler::new(SamplingParams {
+                temperature: 1.0,
+                top_p: 1.0,
+                top_k: 0,
+                seed: Some(seed),
+            })
+            .with_constraint(runtime);
+            // Illegal tokens hold nearly all the mass; only `{` is legal.
+            let start = Array::from_slice(&[0.1f32, 20.0, 19.0, 18.0, 17.0, 16.0], &[1, 1, 6]);
+            assert_eq!(sampler.sample(&start).ok(), Some(0), "seed {seed} start");
+            // After `{`, `}` and `"a"` are both legal and neither is `:`.
+            let after = Array::from_slice(&[0.0f32, 1.0, 8.0, 30.0, 6.0, 5.0], &[1, 1, 6]);
+            let picked = sampler.sample(&after).ok().expect("a legal token");
+            assert!(picked == 1 || picked == 2, "seed {seed} picked {picked}");
+        }
+    }
+
+    #[test]
+    fn constrained_sampler_refuses_speculative_reads_and_counts() {
+        let mut sampler = constrained_sampler(false);
+        let row = Array::from_slice(&[0.0f32; 12], &[1, 2, 6]);
+        assert!(sampler.distribution_of_row(&row, None).is_err());
+        assert!(sampler.row_distributions(&row, 2).is_err());
+        assert!(sampler.row_reads(&row, 2).is_err());
     }
 }

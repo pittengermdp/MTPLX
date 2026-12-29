@@ -4,11 +4,12 @@
 //! The kernel fuses the dense causal SDPA, the head transpose, the exact
 //! `sigmoid(gate)` multiply and the row-major store into one launch. It serves
 //! the pack's bfloat16 geometry: sixteen query heads, two K/V heads, head width
-//! 256, 1-16 rows and at most 256 live keys. It is a class-C lane against the
+//! 256, 1-16 rows and at most 1,024 live keys (the fixed dense bank bucket).
+//! It is a class-C lane against the
 //! port's stock causal-mask SDPA, like production's qproduct head and gather
 //! attention, so it is off by default under the stock-parity bar
 //! (`MTPLX_RS_QSA_DENSE_VERIFY=1` opts in). The stock path remains the fallback
-//! for every other geometry and for the split-K contexts above 256 keys.
+//! for every other geometry and for contexts above the bank's live-key limit.
 
 use std::cell::RefCell;
 use std::collections::HashMap;

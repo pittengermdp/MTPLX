@@ -29,6 +29,7 @@ use mtplx_pack::{ChatOptions, resolve_effort, split_reasoning};
 use serde_json::{Map, Value};
 use tracing::Instrument as _;
 
+use crate::agent_policy;
 use crate::banking::{self, Asked};
 use crate::client_controls;
 use crate::generate::{self, BankRelay, Job, Relay, Step, totals};
@@ -52,17 +53,23 @@ struct Prepared {
     stats: Map<String, Value>,
     /// The thinking guard it runs under, and the cap the client sent.
     guard: guard::Resolved,
+    /// The validated `response_format` grammar, when the request constrains decoding.
+    constraint: Option<mtplx_api::constrained::ConstraintSpec>,
 }
 
 /// The prompt a chat request encodes to. `deferred` names tools the
 /// prompt's tool section leaves out. Without `thinking_allowed` the
 /// request's `enable_thinking` and `reasoning_effort` are ignored, unchecked,
-/// as Python ignores a connected client's under the `app` policy.
+/// as Python ignores a connected client's under the `app` policy. `chat` is
+/// true on the chat routes and false for the encode-only `count_tokens`
+/// policy, which adds no turn contracts.
 fn encode(
     state: &AppState,
+    headers: &HeaderMap,
     params: &ChatParams,
     deferred: &[String],
     thinking_allowed: bool,
+    chat: bool,
 ) -> Result<mtplx_pack::EncodedPrompt, ApiError> {
     let requested = params
         .reasoning_effort
@@ -85,27 +92,27 @@ fn encode(
     let live = state.live_settings();
     let effort = requested.or_else(|| live.reasoning_effort.filter(|e| e != "auto"));
     let enable_thinking = asked_thinking.or(live.enable_thinking.filter(|on| !on));
-    // Deferred tools stay out of the prompt's tool section; the parser
-    // still knows them.
-    let prompt_tools: Vec<Value> = params
-        .tools
-        .iter()
-        .filter(|tool| {
-            tool.pointer("/function/name")
-                .and_then(Value::as_str)
-                .is_none_or(|name| !deferred.iter().any(|d| d == name))
-        })
-        .cloned()
-        .collect();
+    // The agent request policy canonicalizes the transcript and appends the
+    // no-tools / post-tool contracts before Qwen4 encoding; deferred tools
+    // stay out of the prompt's tool section while the parser still knows them.
+    let policy = agent_policy::resolve(agent_policy::Request {
+        messages: &params.messages,
+        tools: &params.tools,
+        tool_choice: params.tool_choice.as_ref(),
+        headers,
+        metadata: params.metadata.as_ref(),
+        deferred,
+        chat,
+    });
     let options = ChatOptions {
         reasoning_effort: effort,
         enable_thinking,
-        tools: prompt_tools,
+        tools: policy.prompt_tools,
         ..ChatOptions::default()
     };
     state
         .encoder
-        .encode(&params.messages, &options)
+        .encode(&policy.messages, &options)
         .map_err(|error| ApiError::bad_request(error.to_string()))
 }
 
@@ -119,7 +126,7 @@ pub(crate) fn prompt_tokens(
 ) -> Result<usize, ApiError> {
     let params = ChatParams::parse(body)?;
     let controls = state.request_controls(headers, params.metadata.as_ref());
-    let encoded = encode(state, &params, deferred, controls.thinking)?;
+    let encoded = encode(state, headers, &params, deferred, controls.thinking, false)?;
     // Python fetches the images (a URL it cannot read is a 400) and counts
     // one pad per image.
     crate::vision::check_images(&encoded.images)?;
@@ -151,7 +158,7 @@ fn prepare(
     let params = ChatParams::parse(body)?;
     let metadata = params.metadata.as_ref();
     let controls = state.request_controls(headers, metadata);
-    let encoded = encode(state, &params, deferred, controls.thinking)?;
+    let encoded = encode(state, headers, &params, deferred, controls.thinking, true)?;
     let mut prompt: Vec<i64> = encoded.token_ids.iter().map(|&id| i64::from(id)).collect();
     // An image's one pad becomes its tower rows; the engine takes the
     // preprocessed images with the prompt.
@@ -224,7 +231,6 @@ fn prepare(
         }
     }
     telemetry.extend(budget.stats);
-    crate::admission::reject_memory_short_before_stream(state, prompt.len())?;
     Ok(Prepared {
         job: Job {
             session: None,
@@ -236,18 +242,21 @@ fn prepare(
             score_top_k: None,
             policy: None,
             vision,
+            prefill_guard: None,
+            prefill_chunk_tokens: None,
         },
         stream: params.stream,
         stop: params.stop,
         thinking_open: encoded.thinking_open,
         thinking,
-        tools: if params.tool_choice.as_ref().and_then(Value::as_str) == Some("none") {
+        tools: if agent_policy::tool_choice_disables_tools(params.tool_choice.as_ref()) {
             ToolSpecs::default()
         } else {
             ToolSpecs::new(&params.tools)
         },
         stats: telemetry,
         guard: resolved,
+        constraint: params.response_format.clone(),
     })
 }
 
@@ -288,6 +297,51 @@ pub(crate) fn start(
         state: Arc::clone(state),
     });
     prepared.job.session = bank.as_ref().and_then(|bank| bank.banking.key.clone());
+    // Price the whole request against the engine and the Mac now that the
+    // session (and so the bank entry it may restore from) is known. The
+    // admission may cap the answer, pick a narrower prefill chunk, reclaim
+    // idle memory, or refuse with a structured 507 before the stream opens.
+    let status = state.backend().status();
+    let admission_request = crate::admission::AdmissionRequest {
+        prompt: &prepared.job.prompt,
+        max_new_tokens: prepared.job.max_tokens,
+        mtp_depth: crate::admission::effective_mtp_depth(&status),
+        session_id: prepared
+            .job
+            .session
+            .as_ref()
+            .and_then(|key| key.named.as_ref().map(|(id, _)| id.clone())),
+        commit_prompt_prefix: false,
+        prompt_scoring: false,
+        vision: prepared.job.vision.is_some(),
+        requested_chunk_tokens: None,
+        wide_prefill_rungs: crate::admission::wide_prefill_rungs(
+            &status,
+            prepared.job.prompt.len(),
+        ),
+        stream: prepared.stream,
+        in_flight_includes_self: false,
+    };
+    let attempts = if prepared.stream {
+        crate::admission::ADMISSION_WAIT_ATTEMPTS
+    } else {
+        0
+    };
+    let admitted = match crate::admission::admit_request_wait(state, &admission_request, attempts) {
+        crate::admission::AdmissionOutcome::Admitted(admitted) => admitted,
+        crate::admission::AdmissionOutcome::Refused { error, .. } => return Err(error),
+        crate::admission::AdmissionOutcome::Wait { receipt, .. } => {
+            return Err(crate::admission::wait_expired_error(&receipt));
+        }
+    };
+    if let Some(cap) = admitted.answer_token_cap {
+        prepared.job.max_tokens = prepared.job.max_tokens.min(cap);
+        prepared
+            .stats
+            .insert("effective_max_tokens".into(), serde_json::json!(prepared.job.max_tokens));
+    }
+    prepared.job.prefill_chunk_tokens = admitted.prefill_chunk_tokens;
+    prepared.job.prefill_guard = Some(crate::admission::prefill_guard_for(state, &admitted));
     let meta = ChatMeta {
         id: ids::uuid_hex("chatcmpl-"),
         created: ids::unix_now(),
@@ -305,7 +359,12 @@ pub(crate) fn start(
     .with_thinking_budget(prepared.guard.client);
     let guard = prepared.guard.guard;
     prepared.job.policy = guard.as_ref().map(|guard| guard.policy(&meta.id));
-    let run = generate::submit_with(state, prepared.job, ticket.cancel_flag())?;
+    let run = generate::submit_with_constraint(
+        state,
+        prepared.job,
+        ticket.cancel_flag(),
+        prepared.constraint,
+    )?;
     let decoder = DeltaDecoder::new(
         Arc::clone(state.encoder.tokenizer()),
         prepared.thinking_open,

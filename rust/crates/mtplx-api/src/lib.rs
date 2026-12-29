@@ -30,6 +30,7 @@
 
 pub mod chat;
 pub mod compute_mode;
+pub mod constrained;
 pub mod encode;
 pub mod error;
 pub mod ids;

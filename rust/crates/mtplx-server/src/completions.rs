@@ -111,7 +111,6 @@ fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Plan, 
     };
     let sampling = generate::sampling(state, temperature, top_p, top_k, params.seed)?;
     let priority = request_priority(headers, params.metadata.as_ref());
-    crate::admission::reject_memory_short_before_stream(state, prompt.len())?;
     if let CompletionKind::PromptScoring(top_k) = kind {
         check_prompt_scoring(
             top_k,
@@ -130,6 +129,8 @@ fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Plan, 
                 score_top_k: Some(top_k),
                 policy: None,
                 vision: None,
+                prefill_guard: None,
+                prefill_chunk_tokens: None,
             },
             top_k,
         }));
@@ -157,6 +158,8 @@ fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Plan, 
             score_top_k: None,
             policy: None,
             vision: None,
+            prefill_guard: None,
+            prefill_chunk_tokens: None,
         },
         stream: params.stream,
         stop: params.stop,
@@ -180,10 +183,47 @@ pub async fn completions(
         created: ids::unix_now(),
         model: state.model_id.clone(),
     };
-    let prepared = match plan {
+    let mut prepared = match plan {
         Plan::Generate(prepared) => prepared,
         Plan::Score(scoring) => return score(&state, &meta, scoring).await,
     };
+    let status = state.backend().status();
+    let admission_request = crate::admission::AdmissionRequest {
+        prompt: &prepared.job.prompt,
+        max_new_tokens: prepared.job.max_tokens,
+        mtp_depth: crate::admission::effective_mtp_depth(&status),
+        session_id: None,
+        commit_prompt_prefix: false,
+        prompt_scoring: false,
+        vision: false,
+        requested_chunk_tokens: None,
+        wide_prefill_rungs: crate::admission::wide_prefill_rungs(
+            &status,
+            prepared.job.prompt.len(),
+        ),
+        stream: prepared.stream,
+        in_flight_includes_self: false,
+    };
+    let attempts = if prepared.stream {
+        crate::admission::ADMISSION_WAIT_ATTEMPTS
+    } else {
+        0
+    };
+    let admitted = match crate::admission::admit_request_wait(&state, &admission_request, attempts) {
+        crate::admission::AdmissionOutcome::Admitted(admitted) => admitted,
+        crate::admission::AdmissionOutcome::Refused { error, .. } => return error_response(&error),
+        crate::admission::AdmissionOutcome::Wait { receipt, .. } => {
+            return error_response(&crate::admission::wait_expired_error(&receipt));
+        }
+    };
+    if let Some(cap) = admitted.answer_token_cap {
+        prepared.job.max_tokens = prepared.job.max_tokens.min(cap);
+        prepared
+            .stats
+            .insert("effective_max_tokens".into(), serde_json::json!(prepared.job.max_tokens));
+    }
+    prepared.job.prefill_chunk_tokens = admitted.prefill_chunk_tokens;
+    prepared.job.prefill_guard = Some(crate::admission::prefill_guard_for(&state, &admitted));
     let prompt_tokens = prepared.job.prompt.len();
     let ticket = Ticket::open(&state, &meta.id, "completions", prompt_tokens, "");
     let run = match generate::submit_with(&state, prepared.job, ticket.cancel_flag()) {
@@ -224,8 +264,21 @@ pub async fn completions(
 /// flight while it runs, and `/v1/mtplx/cancel/{id}` stops it between
 /// chunks.
 async fn score(state: &Arc<AppState>, meta: &ChatMeta, scoring: Scoring) -> Response {
-    let Scoring { job, top_k } = scoring;
+    let Scoring { mut job, top_k } = scoring;
     let prompt = job.prompt.clone();
+    let status = state.backend().status();
+    let admission_request = crate::admission::AdmissionRequest::scoring(&prompt);
+    let admitted =
+        match crate::admission::admit_request_wait(state, &admission_request, 0) {
+            crate::admission::AdmissionOutcome::Admitted(admitted) => admitted,
+            crate::admission::AdmissionOutcome::Refused { error, .. } => return error_response(&error),
+            crate::admission::AdmissionOutcome::Wait { receipt, .. } => {
+                return error_response(&crate::admission::wait_expired_error(&receipt));
+            }
+        };
+    let _ = &status;
+    job.prefill_chunk_tokens = admitted.prefill_chunk_tokens;
+    job.prefill_guard = Some(crate::admission::prefill_guard_for(state, &admitted));
     let ticket = Ticket::open(state, &meta.id, "completions", prompt.len(), "");
     let mut run = match generate::submit_with(state, job, ticket.cancel_flag()) {
         Ok(run) => run,

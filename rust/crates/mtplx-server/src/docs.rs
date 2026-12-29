@@ -1,9 +1,9 @@
 //! FastAPI's generated documentation routes.
 //!
 //! The vendored files are the live Python server's `/openapi.json`, `/docs`
-//! and `/redoc` responses. The spec names routes the Rust port has not
-//! implemented yet (the AIME benchmarks); the files are kept identical so a
-//! client sees the same API description it sees after switching servers.
+//! and `/redoc` responses. The files are kept identical so a client sees the
+//! same API description it sees after switching servers; the AIME benchmark
+//! paths they name are served by `crate::aime`.
 
 use axum::http::header;
 use axum::response::{IntoResponse, Response};

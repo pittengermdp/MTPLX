@@ -1,5 +1,5 @@
-//! The compact vocabulary the MTP head drafts from: 65,536 of the 248,320 rows of the pack's `lm_head`, requantized
-//! to 4 bits (`mtplx/frspec_draft.py`).
+//! The compact vocabulary the drafters score on: 65,536 of the 248,320 rows of
+//! the pack's `lm_head`, requantized to 4 bits (`mtplx/frspec_draft.py`).
 //!
 //! A draft step is one decoder layer and a product with the vocabulary head, and in the Optimized-Speed pack that
 //! product reads 541 MB: more than the layer does. Production Python drafts from the rows of the most frequent
@@ -9,37 +9,38 @@
 //! trunk's own argmax over the whole vocabulary, and a sampled round accepts against the distribution the draft
 //! was drawn from, whatever that is. A token outside the table is never drafted. Python's coverage figures for the
 //! table are 99.5% to 99.7% of tokens.
+//!
+//! The head's layout comes from the CLI's `--draft-lm-head-*` flags (through
+//! the environment [`crate::draft_head`] reads) and FRSPEC's selection from
+//! `MTPLX_FRSPEC_*`; with FRSPEC off the drafters score on the whole
+//! draft-only head instead of the table, as Python's `_install_draft_lm_head`
+//! leaves it.
+
+use std::time::Instant;
 
 use mtplx_mlx::QuantizedLinear;
-use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_axis};
-use mtplx_mlx::mlx_rs::ops::{
-    DequantizeOptions, QuantizationMode, QuantizeOptions, concatenate, dequantize, quantize,
-};
+use mtplx_mlx::mlx_rs::ops::indexing::take_axis;
 use mtplx_mlx::mlx_rs::transforms::eval;
-use mtplx_mlx::mlx_rs::{Array, Dtype};
+use mtplx_mlx::mlx_rs::Array;
 
+use crate::draft_head::{
+    self, DRAFT_GROUP_SIZE, DraftHeadReceipt, DraftHeadSpec, FrspecReceipt, FrspecSpec,
+    VOCABULARY_ROWS,
+};
 use crate::{Error, Result};
-
-/// On unless it says off, as Python's server sets it for this pack.
-const SWITCH: &str = "MTPLX_FRSPEC_DRAFT";
 
 /// Python's table: little-endian `i32` token ids in ascending order, behind a 128-byte `.npy` header.
 const TABLE: &[u8] = include_bytes!("../../../../mtplx/data/qwen38_code_ranked_64k.npy");
 const TABLE_HEADER: usize = 128;
 
-/// Rows of the vocabulary the table was ranked for.
-const VOCABULARY: i32 = 248_320;
-/// Rows requantized at a time. A quantization group never crosses a row, so the split changes no value; it bounds
-/// the dense copy at 32 MB.
-const CHUNK: i32 = 8_192;
-const BITS: i32 = 4;
-const GROUP: i32 = 64;
-
 /// The rows of the vocabulary head a draft is scored on.
 pub(crate) struct DraftVocab {
     rows: QuantizedLinear,
     /// The token of each row, ascending, so the first of equal logits is the lowest token, as over the whole head.
+    /// For the whole-head fallback this is every token id in order.
     tokens: Array,
+    /// What was installed, for `/health` and diagnostics.
+    receipt: DraftHeadReceipt,
 }
 
 fn table() -> Vec<u32> {
@@ -56,48 +57,115 @@ fn table() -> Vec<u32> {
 }
 
 impl DraftVocab {
-    /// The table's rows of `lm_head`, or `None` when the switch is off or the head is not one Python cuts: affine,
-    /// 8 or 4 bits in groups of 64, over the vocabulary the table was ranked for.
+    /// The draft head the pack's `lm_head` and the configured layout select:
+    /// the FRSPEC table rows when the switch is on, else the whole draft-only
+    /// head. `None` when the head is not one the port cuts and no flags ask
+    /// for a draft head.
     ///
     /// # Errors
     ///
-    /// Fails when MLX does, or when the rows read back as zeros, which is how a failed allocation shows.
+    /// Fails when MLX does, when the rows read back as zeros (which is how a
+    /// failed allocation shows), when the flags select a layout the port
+    /// cannot serve, or when flags ask for a draft head on a pack whose
+    /// `lm_head` is not the 248,320-row Qwen4 head.
     pub(crate) fn cut(lm_head: &QuantizedLinear) -> Result<Option<Self>> {
-        if !crate::recurrence::switch_on(std::env::var(SWITCH).ok().as_deref(), true)
-            || !matches!(lm_head.bits, 4 | 8)
-            || lm_head.group_size != GROUP
-            || lm_head.weight.shape().first() != Some(&VOCABULARY)
-        {
+        let draft = DraftHeadSpec::from_env()?;
+        let frspec = FrspecSpec::from_env(draft)?;
+        let rows = lm_head.weight.shape().first().copied().unwrap_or_default();
+        let target = rows == VOCABULARY_ROWS
+            && matches!(lm_head.bits, 4 | 8)
+            && lm_head.group_size == DRAFT_GROUP_SIZE;
+        if !target {
+            if draft_head::explicitly_requested() {
+                return Err(Error::Config(format!(
+                    "the draft LM head flags/MTPLX_FRSPEC_* ask for a cut head, but lm_head is {}-bit/g{} over {rows} rows; the port cuts 4- or 8-bit affine heads in groups of {DRAFT_GROUP_SIZE} over {VOCABULARY_ROWS} rows",
+                    lm_head.bits, lm_head.group_size
+                )));
+            }
             return Ok(None);
         }
-        Self::of(lm_head, &table()).map(Some)
+        if !frspec.enabled {
+            return Self::of_full(lm_head, draft).map(Some);
+        }
+        let started = Instant::now();
+        let original_layout = draft_head::layout_of(lm_head)?;
+        let draft_only_layout = draft_head::draft_only_layout(&original_layout, draft)?;
+        let tokens_vec = table();
+        let count = i32::try_from(tokens_vec.len())
+            .map_err(|_| Error::Config(format!("{} draft tokens", tokens_vec.len())))?;
+        let (rows, tokens) = cut_table(lm_head, &tokens_vec, frspec.table_bits(draft), draft)?;
+        let elapsed = draft_head::round_seconds(started.elapsed().as_secs_f64());
+        let identity = draft_head::identity_of_head(&rows)?;
+        let receipt = DraftHeadReceipt {
+            original: original_layout,
+            draft_only: draft_only_layout,
+            reused_existing_quantization: draft_head::matches_spec(lm_head, draft).then_some(true),
+            elapsed_s: Some(elapsed),
+            frspec: Some(FrspecReceipt::installed(
+                &frspec,
+                draft,
+                count,
+                rows.group_size,
+                Some(elapsed),
+            )),
+            identity,
+        };
+        Ok(Some(Self {
+            rows,
+            tokens,
+            receipt,
+        }))
     }
 
-    fn of(lm_head: &QuantizedLinear, tokens: &[u32]) -> Result<Self> {
-        let count = i32::try_from(tokens.len())
-            .map_err(|_| Error::Config(format!("{} draft tokens", tokens.len())))?;
-        let tokens = Array::from_slice(tokens, &[count]);
-        let taken = |rows: &Array| take_axis(rows, &tokens, 0);
-        let mut rows = QuantizedLinear {
-            weight: taken(&lm_head.weight)?,
-            scales: taken(&lm_head.scales)?,
-            biases: taken(&lm_head.biases)?,
-            group_size: lm_head.group_size,
-            bits: lm_head.bits,
+    /// The whole draft-only head, for FRSPEC off: the target head requantized
+    /// to the flags' layout in row chunks, or the target itself when the
+    /// layout already matches. Python's `_install_draft_lm_head` does the
+    /// same and scores the whole vocabulary through it.
+    fn of_full(lm_head: &QuantizedLinear, spec: DraftHeadSpec) -> Result<Self> {
+        let started = Instant::now();
+        let original = draft_head::layout_of(lm_head)?;
+        let draft_only = draft_head::draft_only_layout(&original, spec)?;
+        let reused = draft_head::matches_spec(lm_head, spec);
+        let rows = if reused {
+            QuantizedLinear {
+                weight: lm_head.weight.clone(),
+                scales: lm_head.scales.clone(),
+                biases: lm_head.biases.clone(),
+                group_size: lm_head.group_size,
+                bits: lm_head.bits,
+            }
+        } else {
+            draft_head::requantize_rows(lm_head, original.weight_shape[0], spec)?
         };
-        if rows.bits != BITS {
-            rows = requantized(&rows, count)?;
-        }
-        eval([&rows.weight, &rows.scales, &rows.biases, &tokens])?;
+        eval([&rows.weight, &rows.scales, &rows.biases])?;
         if !rows.scales.any(None)?.item_exact::<bool>() {
             return Err(Error::Config(
-                "the compact draft vocabulary read back as zeros".into(),
+                "the draft LM head read back as zeros".into(),
             ));
         }
-        Ok(Self { rows, tokens })
+        let identity = draft_head::identity_of_head(&rows)?;
+        let token_ids: Vec<i32> = (0..original.weight_shape[0]).collect();
+        let count = i32::try_from(token_ids.len())
+            .map_err(|_| Error::Config(format!("{} draft tokens", token_ids.len())))?;
+        let tokens = Array::from_slice(&token_ids, &[count]);
+        tokens.eval()?;
+        let elapsed = draft_head::round_seconds(started.elapsed().as_secs_f64());
+        Ok(Self {
+            rows,
+            tokens,
+            receipt: DraftHeadReceipt {
+                original,
+                draft_only,
+                reused_existing_quantization: reused.then_some(true),
+                elapsed_s: Some(elapsed),
+                frspec: Some(FrspecReceipt::declined("MTPLX_FRSPEC_DRAFT is off")),
+                identity,
+            },
+        })
     }
 
-    /// The logits of `x` over the table's rows, `[.., 65536]`.
+    /// The logits of `x` over the head's rows, `[.., 65536]` for the compact
+    /// table or `[.., 248320]` for the whole draft-only head.
     pub(crate) fn logits(&self, x: &Array) -> Result<Array> {
         Ok(self.rows.forward(x)?)
     }
@@ -111,63 +179,98 @@ impl DraftVocab {
     pub(crate) fn tokens(&self, picks: &Array) -> Result<Array> {
         Ok(take_axis(&self.tokens, picks, 0)?)
     }
+
+    /// What was installed, for the engine's status receipt.
+    pub(crate) fn receipt(&self) -> &DraftHeadReceipt {
+        &self.receipt
+    }
+
+    /// A compact table over `tokens` at `spec`'s layout, for tests.
+    #[cfg(test)]
+    fn of(lm_head: &QuantizedLinear, tokens: &[u32], spec: DraftHeadSpec) -> Result<Self> {
+        let (rows, tokens) = cut_table(lm_head, tokens, spec.bits, spec)?;
+        let original = draft_head::layout_of(lm_head)?;
+        let draft_only = draft_head::draft_only_layout(&original, spec)?;
+        let identity = draft_head::identity_of_head(&rows)?;
+        Ok(Self {
+            rows,
+            tokens,
+            receipt: DraftHeadReceipt {
+                original,
+                draft_only,
+                reused_existing_quantization: draft_head::matches_spec(lm_head, spec)
+                    .then_some(true),
+                elapsed_s: None,
+                frspec: None,
+                identity,
+            },
+        })
+    }
 }
 
-/// `rows` at 4 bits, by `_requantize_in_row_chunks`.
-fn requantized(rows: &QuantizedLinear, count: i32) -> Result<QuantizedLinear> {
-    let dtype = if rows.scales.dtype() == Dtype::Float16 {
-        Dtype::Float16
-    } else {
-        Dtype::Bfloat16
+/// The rows of `lm_head` at `tokens` requantized to `table_bits`/`spec`'s
+/// group, with the same row-chunked constructor as Python's FRSPEC install.
+fn cut_table(
+    lm_head: &QuantizedLinear,
+    tokens: &[u32],
+    table_bits: i32,
+    spec: DraftHeadSpec,
+) -> Result<(QuantizedLinear, Array)> {
+    let count = i32::try_from(tokens.len())
+        .map_err(|_| Error::Config(format!("{} draft tokens", tokens.len())))?;
+    let tokens = Array::from_slice(tokens, &[count]);
+    let taken = |rows: &Array| take_axis(rows, &tokens, 0);
+    let selected = QuantizedLinear {
+        weight: taken(&lm_head.weight)?,
+        scales: taken(&lm_head.scales)?,
+        biases: taken(&lm_head.biases)?,
+        group_size: lm_head.group_size,
+        bits: lm_head.bits,
     };
-    let failed = |e: &dyn std::fmt::Display| Error::Config(format!("the draft vocabulary: {e}"));
-    let (mut weights, mut scales, mut biases) = (Vec::new(), Vec::new(), Vec::new());
-    let mut start = 0;
-    while start < count {
-        let part = start..count.min(start + CHUNK);
-        let dense = dequantize(
-            rows.weight.index(part.clone()),
-            rows.scales.index(part.clone()),
-            &rows.biases.index(part.clone()),
-            DequantizeOptions {
-                mode: QuantizationMode::Affine,
-                group_size: Some(rows.group_size),
-                bits: Some(rows.bits),
-            },
-        )
-        .map_err(|e| failed(&e))?
-        .as_dtype(dtype)?;
-        let (weight, scale, bias) = quantize(
-            &dense,
-            QuantizeOptions {
-                mode: QuantizationMode::Affine,
-                group_size: Some(GROUP),
-                bits: Some(BITS),
-            },
-        )
-        .map_err(|e| failed(&e))?;
-        let bias = bias.ok_or_else(|| Error::Config("an affine quantize without biases".into()))?;
-        eval([&weight, &scale, &bias])?;
-        weights.push(weight);
-        scales.push(scale);
-        biases.push(bias);
-        start = part.end;
+    eval([
+        &selected.weight,
+        &selected.scales,
+        &selected.biases,
+        &tokens,
+    ])?;
+    // Python first builds the draft-only head at the flags' layout (selected
+    // rows requantized from the target's bits) and then lets FRSPEC's
+    // packing requantize the pruned rows when it asks for other bits. Row
+    // groups never cross a row, so doing both steps on the selected rows is
+    // the same arithmetic and avoids materializing the full draft head.
+    let mut rows = selected;
+    if rows.bits != spec.bits || rows.group_size != spec.group_size {
+        rows = draft_head::requantize_rows(&rows, count, spec)?;
     }
-    Ok(QuantizedLinear {
-        weight: concatenate(&weights, 0)?,
-        scales: concatenate(&scales, 0)?,
-        biases: concatenate(&biases, 0)?,
-        group_size: GROUP,
-        bits: BITS,
-    })
+    if rows.bits != table_bits {
+        rows = draft_head::requantize_rows(
+            &rows,
+            count,
+            DraftHeadSpec {
+                bits: table_bits,
+                ..spec
+            },
+        )?;
+    }
+    eval([&rows.weight, &rows.scales, &rows.biases])?;
+    if !rows.scales.any(None)?.item_exact::<bool>() {
+        return Err(Error::Config(
+            "the compact draft vocabulary read back as zeros".into(),
+        ));
+    }
+    Ok((rows, tokens))
 }
 
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
 
-    use mtplx_mlx::mlx_rs::ops::indexing::argmax_axis;
+    use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis};
+    use mtplx_mlx::mlx_rs::ops::{
+        DequantizeOptions, QuantizationMode, QuantizeOptions, dequantize, quantize,
+    };
     use mtplx_mlx::mlx_rs::random;
+    use mtplx_mlx::mlx_rs::Dtype;
     use sha2::{Digest, Sha256};
 
     use super::*;
@@ -209,7 +312,7 @@ mod tests {
     #[test]
     fn a_pick_is_the_token_of_its_row() -> Result<()> {
         let head = head(64)?;
-        let vocab = DraftVocab::of(&head, &[3, 17, 40, 41, 63])?;
+        let vocab = DraftVocab::of(&head, &[3, 17, 40, 41, 63], DraftHeadSpec::default())?;
         assert_eq!(
             (vocab.rows.bits, vocab.rows.weight.shape()),
             (4, &[5, 16][..])
@@ -236,6 +339,95 @@ mod tests {
                 u32::try_from(token).expect("a token")
             );
         }
+        Ok(())
+    }
+
+    /// `--draft-lm-head-bits` selects the draft head's layout instead of
+    /// leaving the rows at a hardcoded bit width.
+    #[test]
+    fn the_draft_head_bits_select_the_rows() -> Result<()> {
+        let head = head(64)?;
+        let tokens = [3, 17, 40, 41, 63];
+        let four = DraftVocab::of(&head, &tokens, DraftHeadSpec::default())?;
+        assert_eq!(
+            (four.rows.bits, four.rows.weight.shape()),
+            (4, &[5, 16][..])
+        );
+        assert_eq!(four.receipt.original.bits, 8);
+        assert_eq!(four.receipt.draft_only.bits, 4);
+        let eight = DraftVocab::of(
+            &head,
+            &tokens,
+            DraftHeadSpec {
+                bits: 8,
+                ..DraftHeadSpec::default()
+            },
+        )?;
+        assert_eq!(
+            (eight.rows.bits, eight.rows.weight.shape()),
+            (8, &[5, 32][..])
+        );
+        assert_eq!(eight.receipt.draft_only.bits, 8);
+        assert_eq!(
+            eight.receipt.reused_existing_quantization,
+            Some(true),
+            "an 8-bit draft head reuses an 8-bit target head"
+        );
+        Ok(())
+    }
+
+    /// FRSPEC's pack bits are applied after the draft head's own layout, as
+    /// Python's `_install_draft_lm_head` does: the draft head is built at
+    /// `--draft-lm-head-bits` and the pruned rows at `MTPLX_FRSPEC_PACK_BITS`.
+    #[test]
+    fn the_frspec_pack_bits_requantize_the_selected_rows() -> Result<()> {
+        let head = head(64)?;
+        let tokens = [3, 17, 40, 41, 63];
+        // Production: 4-bit draft head, 4-bit compact table.
+        let (rows, _) = cut_table(&head, &tokens, 4, DraftHeadSpec::default())?;
+        assert_eq!(
+            (rows.bits, rows.weight.shape()),
+            (4, &[5, 16][..])
+        );
+        // `--draft-lm-head-bits 8` with production `MTPLX_FRSPEC_PACK_BITS=4`:
+        // the 8-bit pruned rows pack to 4 bits.
+        let eight_draft = DraftHeadSpec {
+            bits: 8,
+            ..DraftHeadSpec::default()
+        };
+        let (rows, _) = cut_table(&head, &tokens, 4, eight_draft)?;
+        assert_eq!(
+            (rows.bits, rows.weight.shape()),
+            (4, &[5, 16][..])
+        );
+        // A 4-bit draft head whose compact table keeps 8 bits: the draft
+        // head is built at 4 first, then the selected rows rise to 8.
+        let (rows, _) = cut_table(&head, &tokens, 8, DraftHeadSpec::default())?;
+        assert_eq!(
+            (rows.bits, rows.weight.shape()),
+            (8, &[5, 32][..])
+        );
+        Ok(())
+    }
+
+    /// With FRSPEC off the drafters score on the whole draft-only head:
+    /// every vocabulary row in token order, at the flags' layout.
+    #[test]
+    fn the_whole_draft_head_carries_every_token_in_order() -> Result<()> {
+        let head = head(64)?;
+        let full = DraftVocab::of_full(&head, DraftHeadSpec::default())?;
+        assert_eq!(
+            (full.rows.bits, full.rows.weight.shape()),
+            (4, &[64, 16][..])
+        );
+        assert_eq!(full.tokens.shape(), [64]);
+        let ids = full.tokens.as_slice::<i32>().to_vec();
+        assert_eq!(ids, (0..64).collect::<Vec<_>>());
+        assert_eq!(full.receipt.draft_only.bits, 4);
+        assert_eq!(
+            full.receipt.frspec.as_ref().map(|report| report.installed),
+            Some(false)
+        );
         Ok(())
     }
 
@@ -283,6 +475,34 @@ mod tests {
         ] {
             assert_eq!(digest(array)?, want, "{name}");
         }
+        let report = vocab.receipt.frspec.as_ref().expect("a FRSPEC report");
+        assert!(report.installed);
+        assert_eq!(
+            (
+                report.n,
+                report.vocab_rows,
+                report.bits,
+                report.group_size,
+                report.vocabulary.as_deref()
+            ),
+            (
+                Some(65_536),
+                Some(248_320),
+                Some(4),
+                Some(64),
+                Some("builtin:qwen38-code-64k")
+            )
+        );
+        assert_eq!(report.bytes_ratio, Some(0.2639));
+        assert_eq!(report.source.as_deref(), Some("native_mtp_head"));
+        assert_eq!(report.storage.as_deref(), Some("packed_ranked_rows"));
+        assert_eq!(report.output_mode.as_deref(), Some("full"));
+        assert_eq!(report.legacy_swap, Some(false));
+        assert_eq!(vocab.receipt.original.weight_shape, vec![248_320, 512]);
+        assert_eq!(vocab.receipt.original.scales_shape, vec![248_320, 32]);
+        assert_eq!(vocab.receipt.draft_only.weight_shape, vec![248_320, 256]);
+        assert_eq!(vocab.receipt.draft_only.scales_shape, vec![248_320, 32]);
+        assert_eq!(vocab.receipt.identity.len(), 16);
         Ok(())
     }
 }

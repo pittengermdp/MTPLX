@@ -126,6 +126,24 @@ pub struct ReplayProfileStep {
     pub wall_ns: u64,
 }
 
+/// The native executor's counters and timings for its last completed run.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReplayRunStats {
+    pub launches: u64,
+    pub command_buffers: u64,
+    pub encode_ns: u64,
+    pub gpu_ns: u64,
+    pub wall_ns: u64,
+    pub prepare_ns: u64,
+    pub cpu_ns: u64,
+    pub wait_ns: u64,
+    pub binds: u64,
+    pub binds_skipped: u64,
+    pub passes: u64,
+    pub barriers: u64,
+}
+
 pub const ROLE_INPUT: u8 = 0;
 pub const ROLE_OUTPUT: u8 = 1;
 pub const ROLE_PINNED: u8 = 2;
@@ -181,4 +199,21 @@ unsafe extern "C" {
         outputs: *mut *mut c_void,
         outputs_len: usize,
     ) -> *mut c_char;
+
+    pub fn replay_native_submit(
+        program: *const c_void,
+        inputs: *const *const c_void,
+        inputs_len: usize,
+        stream: *const c_void,
+    ) -> *mut c_char;
+    pub fn replay_native_collect(
+        program: *const c_void,
+        outputs: *mut *mut c_void,
+        outputs_len: usize,
+        timeout_ns: u64,
+        status: *mut i32,
+    ) -> *mut c_char;
+    pub fn replay_native_give_up(program: *const c_void);
+    pub fn replay_native_in_flight(program: *const c_void) -> bool;
+    pub fn replay_native_last_stats(program: *const c_void, out: *mut ReplayRunStats);
 }

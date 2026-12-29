@@ -28,6 +28,7 @@ use mtplx_engine::{DraftMode, EngineState, EngineStatus};
 use serde_json::{Map, Value, json};
 
 use crate::AppState;
+use crate::diagnostics;
 use crate::generate::Ended;
 use crate::guard::Resolved;
 use crate::http::{self, error_response, event_stream, json_body};
@@ -141,6 +142,13 @@ struct Lifetime {
     completion_tokens: usize,
     requests: usize,
     cancelled: usize,
+    /// Speculative verify rounds over finished requests, from each row's
+    /// `speculation.verify_calls`. The port's native counters are zero, so
+    /// this is the real total the round receipts report.
+    verify_rounds: u64,
+    /// Speculative draft rounds: every verify round is preceded by one draft
+    /// proposal round, so this is the same measured count.
+    draft_rounds: u64,
 }
 
 #[derive(Default)]
@@ -323,6 +331,14 @@ impl Ticket {
             .get("session_id")
             .cloned()
             .unwrap_or(Value::Null);
+        // Every speculative verify round follows one draft proposal round;
+        // the engine's `verify_calls` is the per-request round count.
+        let speculative_rounds = ended
+            .stats
+            .get("speculation")
+            .and_then(|speculation| speculation.get("verify_calls"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         let mut row = json!({
             "request_id": self.id,
             "endpoint": self.endpoint,
@@ -388,6 +404,8 @@ impl Ticket {
         inner.lifetime.cached_tokens += cached_tokens;
         inner.lifetime.completion_tokens += completion_tokens;
         inner.lifetime.cancelled += usize::from(cancelled);
+        inner.lifetime.verify_rounds += speculative_rounds;
+        inner.lifetime.draft_rounds += speculative_rounds;
         push_capped(&mut inner.recent, row, RECENT_ROWS);
         push_capped(&mut inner.prefill, prefill, PREFILL_CAPACITY);
         if let Some(tok_s) = decode_tok_s {
@@ -614,10 +632,7 @@ pub(crate) async fn settings_post(
 }
 
 fn profile(state: &AppState) -> Value {
-    let name = std::env::var("MTPLX_RS_PROFILE")
-        .ok()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| "rust".to_owned());
+    let name = diagnostics::profile_name();
     let (runtime_profile, summary) = if name.eq_ignore_ascii_case("turbo") {
         (
             "native_mtp_turbo",
@@ -627,6 +642,23 @@ fn profile(state: &AppState) -> Value {
         ("mtplx-rs", "The MTPLX Rust port's engine.")
     };
     let live = state.live_settings();
+    let engine = state.backend.status();
+    // Python's `profile.draft_lm_head` names the draft-only layout the flags
+    // selected. The full receipt is published at the top level by the
+    // draft-parity work (`draft_head_health_fields`).
+    let draft_lm_head = engine
+        .draft_lm_head
+        .as_ref()
+        .map_or(Value::Null, |receipt| {
+            json!({
+                "bits": receipt.draft_only.bits,
+                "group_size": receipt.draft_only.group_size,
+                "mode": receipt.draft_only.mode,
+            })
+        });
+    let lookup = |key: &str| std::env::var(key).ok();
+    let (_, env) = diagnostics::profile_env(&name, &lookup);
+    let caveats = diagnostics::profile_caveats(&name);
     json!({
         "name": name,
         "runtime_profile": runtime_profile,
@@ -643,7 +675,112 @@ fn profile(state: &AppState) -> Value {
                 .top_k
                 .unwrap_or_else(|| i64::try_from(state.defaults.top_k).unwrap_or(i64::MAX)),
         },
+        "env": env,
+        "qa_only": false,
+        "caveats": caveats,
+        "draft_sampler": Value::Null,
+        "draft_lm_head": draft_lm_head,
     })
+}
+
+/// The round counters `/health`, `/metrics` and the snapshot publish: the
+/// scheduler's prefill chunks and the speculative verify/draft rounds over
+/// finished requests. Native rounds are structurally zero on the port.
+fn round_counters(state: &AppState, engine: &EngineStatus) -> diagnostics::Counters {
+    let (verify_rounds, draft_rounds) = {
+        let inner = lock(&state.telemetry.inner);
+        (inner.lifetime.verify_rounds, inner.lifetime.draft_rounds)
+    };
+    diagnostics::Counters {
+        prefill_total_steps: engine.scheduler.prefill_chunks,
+        verify_total_rounds: verify_rounds,
+        draft_total_rounds: draft_rounds,
+    }
+}
+
+/// Add the native-engine, runtime-receipt and round fields shared by
+/// `/health`, `/metrics` and the snapshot.
+fn append_runtime_diagnostics(
+    state: &AppState,
+    body: &mut Map<String, Value>,
+    engine: &EngineStatus,
+    counters: &diagnostics::Counters,
+    smode: &Value,
+) {
+    for (key, value) in diagnostics::native_engine_fields(diagnostics::NATIVE_ENGINE_REASON) {
+        body.insert(key, value);
+    }
+    for (key, value) in diagnostics::round_fields(counters) {
+        body.insert(key, value);
+    }
+    // Python's receipt takes `metal_memory_caps.memory_limit_bytes`; fall back
+    // to the plan's usable bytes when the caps are absent.
+    let admitted_bytes = engine
+        .memory_caps
+        .as_ref()
+        .map_or(0, |caps| caps.memory_limit_bytes);
+    let admitted_bytes = if admitted_bytes > 0 {
+        admitted_bytes
+    } else {
+        body.get("memory_plan")
+            .and_then(|plan| plan.get("usable_bytes"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    let (cached_tokens, prompt_tokens) = {
+        let inner = lock(&state.telemetry.inner);
+        (inner.lifetime.cached_tokens, inner.lifetime.prompt_tokens)
+    };
+    let receipt = diagnostics::runtime_receipt(&diagnostics::RuntimeReceipt {
+        engine_version: env!("CARGO_PKG_VERSION"),
+        compute_mode: compute_mode::SERVED.wire_name(),
+        chip_tier: None,
+        profile_digest: &state.telemetry.profile_digest,
+        smode_runtime: smode,
+        served_backends: &["mtplx-rs"],
+        counters,
+        admitted_bytes,
+        actual_peak_bytes: engine
+            .mlx_peak_bytes
+            .map_or(0, |bytes| u64::try_from(bytes).unwrap_or(u64::MAX)),
+        prefix_matched_tokens: u64::try_from(cached_tokens).unwrap_or(u64::MAX),
+        prefix_restored_tokens: u64::try_from(cached_tokens).unwrap_or(u64::MAX),
+        prefix_recomputed_tokens: u64::try_from(prompt_tokens.saturating_sub(cached_tokens))
+            .unwrap_or(u64::MAX),
+    });
+    body.insert("runtime_receipt".into(), receipt);
+    body.insert("served_backends".into(), json!(["mtplx-rs"]));
+}
+
+/// Add the diagnostics receipts derived from environment switches, paged-KV
+/// status and the session bank's cold tier. Shared by `/health` and snapshot.
+fn append_static_diagnostics(body: &mut Map<String, Value>) {
+    let lookup = |name: &str| std::env::var(name).ok();
+    let (profile_env, _) = diagnostics::profile_env(&diagnostics::profile_name(), &lookup);
+    body.insert("profile_env".into(), profile_env);
+    for (key, value) in diagnostics::aime_health_fields(&lookup) {
+        body.insert(key, value);
+    }
+    for (key, value) in diagnostics::vllm_paged_fields() {
+        body.insert(key, value);
+    }
+    let ngram_bytes = body
+        .get("memory_plan")
+        .and_then(|plan| plan.get("ngram_table_streamed_bytes"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    body.insert(
+        "ngram_prewarm".into(),
+        diagnostics::ngram_prewarm(ngram_bytes),
+    );
+    let ssd = body
+        .get("session_bank")
+        .and_then(|bank| bank.get("cold_tier"))
+        .cloned()
+        .unwrap_or_else(|| json!({"enabled": false}));
+    body.insert("ssd_session_cache".into(), ssd);
+    body.insert("lossless".into(), json!(true));
+    body.insert("draft_sampler".into(), Value::Null);
 }
 
 fn memory(state: &AppState) -> Value {
@@ -814,6 +951,12 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
         json!((last_completed > 0.0).then(|| (unix_seconds() - last_completed).max(0.0))),
     );
     body.insert("load_time_s".into(), json!(engine.load_seconds));
+    // Python publishes the draft head's receipt at the top level of /health,
+    // beside `load_time_s`: what the draft head was requantized from, what
+    // FRSPEC table was installed, its identity and the MTP head formats.
+    for (key, value) in engine.draft_head_health_fields() {
+        body.insert(key, value);
+    }
     body.insert(
         "reasoning".into(),
         json!(live.reasoning.as_deref().unwrap_or("auto")),
@@ -864,6 +1007,12 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     let fans = state.fans();
     body.insert("fan_mode".into(), json!(fans.mode().as_str()));
     body.insert("fan_boost_active".into(), json!(fans.boost_active()));
+    let thermal_health = fans.health_payload();
+    // Python flattens the smart-fan status onto the top level of `/health`
+    // beside the fan mode; the dashboard fan panel reads those fields.
+    for (key, value) in diagnostics::smart_fan_fields(&thermal_health) {
+        body.insert(key, value);
+    }
     for key in ["chip", "machine_model", "unified_memory_bytes"] {
         body.insert(key.into(), telemetry.machine[key].clone());
     }
@@ -880,7 +1029,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
             "model_controls": crate::settings_view::model_controls(&state),
         }),
     );
-    body.insert("thermal".into(), fans.health_payload());
+    body.insert("thermal".into(), thermal_health);
     body.insert(
         "thermal_pressure".into(),
         mtplx_thermal::thermal_pressure::process_sampler().health_payload(),
@@ -912,9 +1061,18 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     );
     body.insert("paged_kv_quantization".into(), json!("off"));
     body.insert("profile_digest".into(), json!(telemetry.profile_digest));
-    body.insert("smode_runtime".into(), smode_runtime(&state));
+    let smode = smode_runtime(&state);
+    body.insert("smode_runtime".into(), smode.clone());
     body.insert("smode_pipelines_built".into(), json!(0));
     body.insert("engine".into(), json!(engine));
+    // Diagnostics parity with Python's `/health`: native-engine/runtime
+    // receipts, round counters, the profile environment, n-gram prewarm,
+    // paged-KV fields, AIME isolation flags, the SSD tier and the flattened
+    // smart-fan fields. The native-engine values are explicitly inactive and
+    // zero; nothing here invents a native dispatch.
+    let counters = round_counters(&state, &engine);
+    append_runtime_diagnostics(&state, &mut body, &engine, &counters, &smode);
+    append_static_diagnostics(&mut body);
     Json(Value::Object(body))
 }
 
@@ -1055,6 +1213,17 @@ pub(crate) async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Val
             "cancel": "/v1/mtplx/cancel/{request_id}",
             "dashboard": "/dashboard/",
             "app_capabilities": "/v1/mtplx/app/capabilities",
+            // The AIME 2026 benchmark surface Python exposes; the Rust port
+            // serves these routes in-process (no per-question worker process).
+            "aime_start": "/v1/mtplx/benchmarks/aime/start",
+            "aime_active": "/v1/mtplx/benchmarks/aime/active",
+            "aime_history": "/v1/mtplx/benchmarks/aime/history",
+            "aime_run": "/v1/mtplx/benchmarks/aime/{run_id}",
+            "aime_pause": "/v1/mtplx/benchmarks/aime/{run_id}/pause",
+            "aime_resume": "/v1/mtplx/benchmarks/aime/{run_id}/resume",
+            "aime_skip": "/v1/mtplx/benchmarks/aime/{run_id}/skip",
+            "aime_cancel": "/v1/mtplx/benchmarks/aime/{run_id}/cancel",
+            "aime_stream": "/v1/mtplx/benchmarks/aime/{run_id}/stream",
         },
         "mutable_settings": MUTABLE_KEYS,
         "restart_required_settings": RESTART_REQUIRED_KEYS,
@@ -1099,6 +1268,41 @@ pub(crate) async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Val
             "compute_mode_immutable": true,
             "runtime_receipt_c6": false,
             "native_telemetry": true,
+            "aime_benchmarks": true,
+            // The runner serves in-process; per-question worker process
+            // isolation and parent-runtime release are not implemented.
+            "aime_process_isolation": false,
+            "aime_visible_submission": true,
+            // No C6 native engine, replay stack or startup n-gram prewarm.
+            "native_engine": false,
+            "ngram_prewarm": false,
+            "runtime_receipt_fields": true,
+        },
+        // What the diagnostics receipts can and cannot say. `runtime_receipt_c6`
+        // stays false: the port publishes the receipt shape with its real
+        // scheduler/speculation totals and zero native fields.
+        "diagnostics": {
+            "aime_benchmarks": true,
+            "aime_process_isolation": false,
+            "native_engine": false,
+            "runtime_receipt": "partial",
+            "runtime_receipt_fields": [
+                "native_engine",
+                "runtime_receipt",
+                "round_counters",
+                "profile_env",
+                "ngram_prewarm",
+                "draft_head",
+                "vllm_paged",
+                "smart_fan",
+                "ssd_session_cache",
+            ],
+            "prefill_verify_round_counters": "scheduler_and_speculation_totals",
+            "profile_env": "rust_switches_only",
+            "ngram_prewarm": "lazy_mmap_only",
+            "paged_kv": "unimplemented",
+            "smart_fan_flattened": true,
+            "ssd_session_cache_top_level": true,
         },
         "openai_bridge": {
             "mode": "structured_tool_bridge",
@@ -1271,10 +1475,21 @@ async fn snapshot(state: &AppState) -> Value {
         "machine": telemetry.machine,
         "thermal": thermal,
         "thermal_when_s": thermal_when_s,
-        "scheduler": state.backend.status().scheduler,
+        "scheduler": engine.scheduler,
     });
+    // Release the telemetry guard before the diagnostics builders read the
+    // lifetime counters again.
+    drop(inner);
     if let Some(object) = body.as_object_mut() {
         state.pressure.write_fields(object);
+        let smode = smode_runtime(state);
+        let counters = round_counters(state, &engine);
+        append_runtime_diagnostics(state, object, &engine, &counters, &smode);
+        object.insert("smode_runtime".into(), smode);
+        append_static_diagnostics(object);
+        for (key, value) in engine.draft_head_health_fields() {
+            object.insert(key, value);
+        }
     }
     body
 }
@@ -1291,14 +1506,31 @@ pub(crate) async fn snapshot_route(State(state): State<Arc<AppState>>) -> Json<V
 
 /// `GET /metrics`.
 pub(crate) async fn metrics(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let inner = lock(&state.telemetry.inner);
-    Json(json!({
-        "latest": inner.recent.back(),
-        "recent": inner.recent,
-        "native_engine_active": true,
-        "native_engine_version": env!("CARGO_PKG_VERSION"),
-        "served_backends": ["mtplx-rs"],
-    }))
+    let engine = state.backend.status();
+    let smode = smode_runtime(&state);
+    let counters = round_counters(&state, &engine);
+    let (latest, recent) = {
+        let inner = lock(&state.telemetry.inner);
+        (inner.recent.back().cloned(), inner.recent.clone())
+    };
+    let mut body = json!({
+        "latest": latest,
+        "recent": recent,
+        "compute_mode": compute_mode::SERVED.wire_name(),
+        "profile_digest": state.telemetry.profile_digest,
+        "smode_runtime": smode,
+        "smode_pipelines_built": 0,
+        "pipelines_created_while_serving": 0,
+        "energy_source": Value::Null,
+        "energy_joules": Value::Null,
+        "active_v3_routes": [],
+    });
+    if let Some(object) = body.as_object_mut() {
+        // Native-engine/runtime receipts, round counters, decline counters
+        // and `served_backends`, the same fields the health route publishes.
+        append_runtime_diagnostics(&state, object, &engine, &counters, &smode);
+    }
+    Json(body)
 }
 
 /// `GET /v1/mtplx/prefill_history`.
@@ -1914,5 +2146,262 @@ mod tests {
         assert!(snapshot.profile.sampler.top_k >= 0);
         assert!(!snapshot.settings.is_empty());
         assert!(snapshot.memory_plan.is_some());
+    }
+
+    #[test]
+    fn static_diagnostics_publish_the_ports_truthful_receipts() {
+        let mut body = json!({
+            "memory_plan": {
+                "usable_bytes": 96_636_764_160_u64,
+                "ngram_table_streamed_bytes": 12_800_287_096_u64,
+            },
+            "session_bank": {
+                "cold_tier": {"enabled": true, "entries": 3},
+            },
+        });
+        let object = body.as_object_mut().expect("a body object");
+        super::append_static_diagnostics(object);
+
+        // profile_env keeps Python's five-key shape for the switches the port
+        // actually reads. MTPLX_FRSPEC_VOCAB has a profile-independent default.
+        let entry = &body["profile_env"]["MTPLX_FRSPEC_VOCAB"];
+        assert_eq!(entry["expected"], "builtin:qwen38-code-64k");
+        assert_eq!(entry["observed"], "builtin:qwen38-code-64k");
+        assert_eq!(entry["override_allowed"], true);
+        assert_eq!(entry["overridden"], false);
+        assert_eq!(entry["ok"], true);
+        assert!(body["profile_env"]["MTPLX_RS_PROFILE"].is_object());
+        assert!(body["profile_env"].as_object().is_some_and(|env| env.len() > 10));
+
+        assert_eq!(body["ngram_prewarm"]["enabled"], false);
+        assert_eq!(body["ngram_prewarm"]["mode"], "lazy_mmap");
+        assert_eq!(body["ngram_prewarm"]["table_bytes"], 12_800_287_096_u64);
+        assert_eq!(body["ngram_prewarm"]["warmed_bytes"], 0);
+        assert_eq!(body["vllm_metal_paged_attn"], Value::Null);
+        assert_eq!(body["vllm_metal_paged_kv_quant"], "off");
+        assert_eq!(body["paged_kv_quantization_detail"]["mode"], "off");
+        assert_eq!(
+            body["paged_kv_quantization_detail"]["implemented"],
+            false
+        );
+        assert_eq!(body["ssd_session_cache"]["enabled"], true);
+        assert_eq!(body["ssd_session_cache"]["entries"], 3);
+        assert_eq!(body["lossless"], true);
+        assert_eq!(body["draft_sampler"], Value::Null);
+        assert_eq!(body["parent_runtime_released_for_aime"], false);
+        assert!(
+            body["aime_process_isolation"].is_null()
+                || body["aime_process_isolation"].is_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn health_metrics_and_snapshot_publish_diagnostics_parity() {
+        let Some(state) = fan_state() else { return };
+        let health = super::health(axum::extract::State(Arc::clone(&state)))
+            .await
+            .0;
+        // No C6 native engine: the receipt says inactive and zero, never true.
+        assert_eq!(health["native_engine_active"], false);
+        assert_eq!(health["native_engine"]["mode"], "off");
+        assert_eq!(health["native_engine"]["replay"], false);
+        assert_eq!(health["native_engine_version"], Value::Null);
+        assert_eq!(health["native_engine_api"], Value::Null);
+        assert!(
+            health["native_engine_reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("no C6 native engine"))
+        );
+        assert_eq!(health["served_backends"], json!(["mtplx-rs"]));
+        assert_eq!(health["runtime_receipt"]["abi_version"], 1);
+        assert_eq!(health["runtime_receipt"]["engine_active"], false);
+        assert_eq!(health["runtime_receipt"]["engine_implementation"], "mtplx-rs");
+        assert_eq!(health["runtime_receipt"]["served_backends"], json!(["mtplx-rs"]));
+        assert_eq!(health["runtime_receipt"]["verify_native_rounds"], 0);
+        assert_eq!(health["runtime_receipt"]["prefill_native_steps"], 0);
+        assert_eq!(health["prefill_native_steps"], 0);
+        assert_eq!(health["verify_native_rounds"], 0);
+        assert_eq!(health["draft_native_rounds"], 0);
+        assert_eq!(health["decline_counters"], json!({}));
+        assert_eq!(health["top_decline_reason"], Value::Null);
+        assert!(health["verify_total_rounds"].is_number());
+        assert!(health["prefill_total_steps"].is_number());
+        assert!(health["runtime_receipt"].get("native_site_dispatches").is_some());
+        assert_eq!(health["runtime_receipt"]["native_site_dispatches"], json!({}));
+
+        // Diagnostics receipts added for Python parity.
+        assert!(health["profile_env"].is_object());
+        assert!(health["profile"]["env"].is_object());
+        assert!(health["profile"]["caveats"].is_array());
+        assert_eq!(health["profile"]["qa_only"], false);
+        assert!(health["profile"].get("draft_lm_head").is_some());
+        assert!(health["profile"].get("draft_sampler").is_some());
+        assert!(health.get("draft_lm_head").is_some());
+        assert!(health.get("draft_head_identity").is_some());
+        assert_eq!(health["ngram_prewarm"]["enabled"], false);
+        assert_eq!(health["vllm_metal_paged_attn"], Value::Null);
+        assert_eq!(health["vllm_metal_paged_kv_quant"], "off");
+        assert_eq!(health["paged_kv_quantization_detail"]["mode"], "off");
+        assert_eq!(health["parent_runtime_released_for_aime"], false);
+        assert!(
+            health["aime_process_isolation"].is_null()
+                || health["aime_process_isolation"].is_string()
+        );
+        assert_eq!(health["ssd_session_cache"], health["session_bank"]["cold_tier"]);
+        assert_eq!(health["lossless"], true);
+        for key in [
+            "smart_fan_active_count",
+            "smart_fan_last_transition_at",
+            "smart_fan_last_error",
+            "smart_fan_target_verified",
+            "smart_fan_actual_ramp_verified",
+            "smart_fan_ramp_latency_s",
+            "smart_fan_actual_ramp_latency_s",
+        ] {
+            assert!(health.get(key).is_some(), "health lacks {key}");
+            assert_eq!(health[key], health["thermal"]["smart"][key.trim_start_matches("smart_fan_")]);
+        }
+
+        let metrics = super::metrics(axum::extract::State(Arc::clone(&state)))
+            .await
+            .0;
+        assert_eq!(metrics["native_engine_active"], false);
+        assert_eq!(metrics["runtime_receipt"]["engine_active"], false);
+        assert_eq!(metrics["served_backends"], json!(["mtplx-rs"]));
+        assert_eq!(metrics["compute_mode"], "lossless");
+        assert!(metrics["profile_digest"].is_string());
+        assert!(metrics["verify_total_rounds"].is_number());
+        assert!(metrics["prefill_total_steps"].is_number());
+        assert_eq!(metrics["verify_native_rounds"], 0);
+        assert_eq!(metrics["decline_counters"], json!({}));
+        assert_eq!(metrics["top_decline_reason"], Value::Null);
+        assert!(metrics["smode_runtime"].is_object());
+        assert_eq!(metrics["active_v3_routes"], json!([]));
+        assert!(metrics.get("latest").is_some());
+        assert!(metrics.get("recent").is_some());
+
+        let snapshot = super::snapshot(&state).await;
+        assert_eq!(snapshot["native_engine_active"], false);
+        assert_eq!(snapshot["runtime_receipt"]["engine_active"], false);
+        assert_eq!(snapshot["served_backends"], json!(["mtplx-rs"]));
+        assert!(snapshot["profile_env"].is_object());
+        assert!(snapshot["profile"]["env"].is_object());
+        assert_eq!(snapshot["ngram_prewarm"]["enabled"], false);
+        assert_eq!(snapshot["vllm_metal_paged_kv_quant"], "off");
+        assert!(snapshot.get("draft_lm_head").is_some());
+        assert!(snapshot["smode_runtime"].is_object());
+        assert!(snapshot["ssd_session_cache"].is_object());
+
+        let capabilities = super::capabilities(axum::extract::State(Arc::clone(&state)))
+            .await
+            .0;
+        assert_eq!(capabilities["features"]["aime_benchmarks"], true);
+        assert_eq!(capabilities["features"]["aime_process_isolation"], false);
+        assert_eq!(capabilities["features"]["aime_visible_submission"], true);
+        assert_eq!(capabilities["features"]["native_engine"], false);
+        assert_eq!(capabilities["features"]["runtime_receipt_fields"], true);
+        assert_eq!(capabilities["features"]["runtime_receipt_c6"], false);
+        assert_eq!(
+            capabilities["endpoints"]["aime_start"],
+            "/v1/mtplx/benchmarks/aime/start"
+        );
+        assert_eq!(
+            capabilities["endpoints"]["aime_stream"],
+            "/v1/mtplx/benchmarks/aime/{run_id}/stream"
+        );
+        assert_eq!(capabilities["diagnostics"]["runtime_receipt"], "partial");
+        assert_eq!(capabilities["diagnostics"]["paged_kv"], "unimplemented");
+    }
+
+    #[tokio::test]
+    async fn aime_routes_are_registered_and_validate_requests() {
+        let Some(state) = fan_state() else { return };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        tokio::spawn(crate::serve(listener, state, std::future::pending()));
+        let client = reqwest::Client::new();
+
+        let active: Value = client
+            .get(format!("{base}/v1/mtplx/benchmarks/aime/active"))
+            .send()
+            .await
+            .expect("the active route")
+            .json()
+            .await
+            .expect("JSON");
+        assert_eq!(active, json!({"active_run_id": null}));
+        let history: Value = client
+            .get(format!("{base}/v1/mtplx/benchmarks/aime/history"))
+            .send()
+            .await
+            .expect("the history route")
+            .json()
+            .await
+            .expect("JSON");
+        assert!(history["runs"].is_array());
+
+        let missing = client
+            .get(format!("{base}/v1/mtplx/benchmarks/aime/nope"))
+            .send()
+            .await
+            .expect("the snapshot route");
+        assert_eq!(missing.status(), 404);
+        let missing: Value = missing.json().await.expect("JSON");
+        assert!(
+            missing["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("unknown run_id nope"))
+        );
+        let missing_stream = client
+            .get(format!("{base}/v1/mtplx/benchmarks/aime/nope/stream"))
+            .send()
+            .await
+            .expect("the stream route");
+        assert_eq!(missing_stream.status(), 404);
+        for action in ["pause", "resume", "skip", "cancel"] {
+            let response = client
+                .post(format!("{base}/v1/mtplx/benchmarks/aime/nope/{action}"))
+                .send()
+                .await
+                .expect("the action route");
+            assert_eq!(response.status(), 404, "{action}");
+        }
+
+        let start = |body: Value| {
+            let client = client.clone();
+            let url = format!("{base}/v1/mtplx/benchmarks/aime/start");
+            async move {
+                client
+                    .post(url)
+                    .json(&body)
+                    .send()
+                    .await
+                    .expect("the start route")
+            }
+        };
+        let bad_year = start(json!({"year": 2025})).await;
+        assert_eq!(bad_year.status(), 400);
+        let bad_year: Value = bad_year.json().await.expect("JSON");
+        assert_eq!(
+            bad_year["error"]["message"],
+            "only AIME 2026 is shipped (got year=2025)"
+        );
+        let bad_limit = start(json!({"question_limit": 0})).await;
+        assert_eq!(bad_limit.status(), 400);
+        let bad_limit: Value = bad_limit.json().await.expect("JSON");
+        assert_eq!(
+            bad_limit["error"]["message"],
+            "question_limit must be between 1 and 30"
+        );
+        let isolation = start(json!({"question_process_isolation": "per_question"})).await;
+        assert_eq!(isolation.status(), 400);
+        let isolation: Value = isolation.json().await.expect("JSON");
+        assert!(
+            isolation["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("process isolation is not implemented"))
+        );
     }
 }

@@ -186,6 +186,9 @@ fn serve(
                     policy: None,
                     score_top_k: None,
                     vision: None,
+                    constraint: None,
+                    prefill_chunk_tokens: None,
+                    prefill_guard: None,
                 })
                 .context("submitting a request")?;
             next += 1;

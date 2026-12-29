@@ -6,6 +6,29 @@
 //! the request is answered with a structured 507 and a
 //! `memory_refused_before_stream` guard event.
 
+
+mod live;
+mod stack;
+
+pub(crate) use live::{
+    admit_request, admit_request_or_refuse, admit_request_wait, effective_mtp_depth,
+    engine_has_company, postcommit_abort_for_state, prefill_guard_for, prefill_guard_reading,
+    prefill_shed, pressure_abort_armed, queued_abort_for_state, wait_expired_error,
+    wide_prefill_rungs,
+};
+pub(crate) use stack::{
+    ADMISSION_WAIT_ATTEMPTS, AdmissionHost, AdmissionOutcome, AdmissionProfile, AdmissionRequest,
+    Admitted, BankEntry, BankView, RestorePlan, StackSnapshot, TrimOutcome,
+    answer_room_refusal_error, evaluate_admission, plan_restore, prefill_admission_refusal_error,
+    prefill_admission_refusal_message, prefill_system_abort_error, safe_trim_plan,
+};
+
+/// How long one session-bank command may take before the admission gives up
+/// on it (the server's other bank callers use the same bound).
+pub(crate) const fn blocking_bank_timeout() -> std::time::Duration {
+    std::time::Duration::from_secs(5)
+}
+
 use mtplx_api::ApiError;
 use mtplx_engine::EngineStatus;
 use mtplx_thermal::system_memory::{SystemMemory, admission_floors, read_system_memory};

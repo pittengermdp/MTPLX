@@ -10,6 +10,7 @@ build = "../mlx-rpath.rs"
 
 [dependencies]
 mlx-sys.workspace = true
+mtplx-api.workspace = true
 mtplx-bank = { path = "../mtplx-bank" }
 mtplx-mlx.workspace = true
 mtplx-qwen4.workspace = true

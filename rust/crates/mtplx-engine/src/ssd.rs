@@ -58,6 +58,33 @@ impl SsdOptions {
             .unwrap_or(DEFAULT_MIN_PREFIX_TOKENS)
     }
 
+    /// Python's `_commit_prompt_prefix_for_request` for a request with
+    /// `prompt_tokens` prompt ids and `tools_active`: whether its prompt
+    /// prefix may be committed to the bank before decode. The SSD tier is
+    /// enabled whenever these options exist (`on` and `write-only` both count
+    /// as Python's `tier.enabled`), and the Rust bank is a copying store, so
+    /// this passes `one_copy = false`.
+    #[must_use]
+    pub fn prompt_prefix_commit_admitted(&self, prompt_tokens: usize, tools_active: bool) -> bool {
+        mtplx_bank::admission::prompt_prefix_commit_admitted(
+            prompt_tokens,
+            tools_active,
+            true,
+            self.min_prefix_tokens,
+            false,
+        )
+    }
+
+    /// Python's production store directory (`~/.mtplx/session-bank`), the
+    /// default read-only import source for `mtplx-python-import`. Rust's own
+    /// write target is [`SsdOptions::default_dir`]
+    /// (`~/.mtplx/rust-session-bank`); the two layouts are different and are
+    /// never written into the same directory.
+    #[must_use]
+    pub fn python_store_dir() -> Option<PathBuf> {
+        mtplx_bank::python::default_python_store_dir()
+    }
+
     /// `~/.mtplx/rust-session-bank`, restoring and writing.
     #[must_use]
     pub fn default_dir() -> Option<Self> {
@@ -66,6 +93,34 @@ impl SsdOptions {
             write_only: false,
             min_prefix_tokens: Self::min_prefix_tokens_from_env(),
         })
+    }
+}
+
+/// Python's `_commit_prompt_prefix_for_request` for the engine's bank:
+/// `ssd` is `Some` when the SSD cold tier is enabled and `None` when it is
+/// off. A tools-active request always commits; a plain chat needs
+/// `max(512, min_prefix_tokens)` tokens with the SSD tier, and without it
+/// only Python's one-copy store would commit (false here: Rust's bank is a
+/// copying store).
+///
+/// This is the wiring hook for `handle.rs`: a request's `tools_active` and
+/// prompt length select whether `Banking::keep` retains prefill checkpoints
+/// (Python sets `commit_prompt_prefix_to_bank` from this decision).
+#[must_use]
+pub fn prompt_prefix_commit_admitted(
+    prompt_tokens: usize,
+    tools_active: bool,
+    ssd: Option<&SsdOptions>,
+) -> bool {
+    match ssd {
+        Some(options) => options.prompt_prefix_commit_admitted(prompt_tokens, tools_active),
+        None => mtplx_bank::admission::prompt_prefix_commit_admitted(
+            prompt_tokens,
+            tools_active,
+            false,
+            0,
+            false,
+        ),
     }
 }
 
@@ -307,6 +362,23 @@ impl Cold {
             0
         };
         queued + staging + self.writer.cancel(|job| removed.contains(&job.id))
+    }
+
+    /// Python's short-prompt prompt-prefix-commit admission for this tier
+    /// (`_commit_prompt_prefix_for_request`): whether a request with
+    /// `prompt_tokens` prompt ids and `tools_active` may commit its prompt
+    /// prefix before decode. The tier's configured `min_prefix_tokens` is the
+    /// minimum the SSD branch uses (with Python's 512 floor). `handle.rs`
+    /// wires this into `Banking::keep`.
+    #[must_use]
+    pub(crate) fn admit_prompt_prefix(&self, prompt_tokens: usize, tools_active: bool) -> bool {
+        mtplx_bank::admission::prompt_prefix_commit_admitted(
+            prompt_tokens,
+            tools_active,
+            true,
+            self.min_prefix_tokens,
+            false,
+        )
     }
 
     /// Count and skip an entry shorter than the tier's minimum prefix;
@@ -752,5 +824,80 @@ mod tests {
         let back = round_trip(&column, None);
         let equal = back.eq(&column).expect("eq").all(None).expect("all");
         assert!(equal.item_exact::<bool>());
+    }
+
+    #[test]
+    fn short_prompt_prefix_commit_admission_matches_python() {
+        let options = SsdOptions {
+            dir: std::env::temp_dir().join(format!(
+                "mtplx-engine-ssd-admission-options-{}",
+                std::process::id()
+            )),
+            write_only: false,
+            min_prefix_tokens: 512,
+        };
+        // Tools-active requests always commit, even an empty prompt.
+        for prompt in [0, 1, 511, 512, 10_000] {
+            assert!(options.prompt_prefix_commit_admitted(prompt, true));
+            assert!(prompt_prefix_commit_admitted(prompt, true, Some(&options)));
+            assert!(prompt_prefix_commit_admitted(prompt, true, None));
+        }
+        // Plain chat with the SSD tier on: 512 is the floor, 511 is skipped,
+        // and an empty prompt never commits.
+        assert!(!options.prompt_prefix_commit_admitted(0, false));
+        assert!(!options.prompt_prefix_commit_admitted(511, false));
+        assert!(options.prompt_prefix_commit_admitted(512, false));
+        assert!(options.prompt_prefix_commit_admitted(100_000, false));
+        assert!(prompt_prefix_commit_admitted(512, false, Some(&options)));
+        assert!(!prompt_prefix_commit_admitted(511, false, Some(&options)));
+
+        // A higher tier minimum raises the plain-chat bar, but not the
+        // tools-active one; a lower one still uses the 512 floor.
+        let strict = SsdOptions {
+            min_prefix_tokens: 1024,
+            ..options.clone()
+        };
+        assert!(!strict.prompt_prefix_commit_admitted(1023, false));
+        assert!(strict.prompt_prefix_commit_admitted(1024, false));
+        assert!(strict.prompt_prefix_commit_admitted(1, true));
+        let loose = SsdOptions {
+            min_prefix_tokens: 128,
+            ..options.clone()
+        };
+        assert!(!loose.prompt_prefix_commit_admitted(511, false));
+        assert!(loose.prompt_prefix_commit_admitted(512, false));
+
+        // `write-only` still counts as an enabled SSD tier (`tier.enabled`).
+        let write_only = SsdOptions {
+            write_only: true,
+            ..options.clone()
+        };
+        assert!(write_only.prompt_prefix_commit_admitted(512, false));
+
+        // SSD off: Rust's copying bank commits no plain-chat prompt prefix;
+        // only a one-copy store would (Python's branch), and tools still do.
+        assert!(!prompt_prefix_commit_admitted(512, false, None));
+        assert!(!prompt_prefix_commit_admitted(100_000, false, None));
+        assert!(prompt_prefix_commit_admitted(1, true, None));
+        assert!(!mtplx_bank::admission::prompt_prefix_commit_admitted(
+            100_000, false, false, 512, false
+        ));
+
+        // The Cold tier applies the same rule with its configured minimum.
+        let dir =
+            std::env::temp_dir().join(format!("mtplx-engine-ssd-admission-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cold_options = SsdOptions {
+            dir: dir.clone(),
+            write_only: false,
+            min_prefix_tokens: 1024,
+        };
+        let cold = Cold::open(&cold_options, 8 << 30).expect("the SSD tier opens");
+        assert!(!cold.admit_prompt_prefix(1023, false));
+        assert!(cold.admit_prompt_prefix(1024, false));
+        assert!(cold.admit_prompt_prefix(1, true));
+        assert!(!cold.admit_prompt_prefix(0, false));
+        drop(cold);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

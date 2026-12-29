@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::ApiError;
 use crate::compute_mode;
+use crate::constrained::{self, ConstraintSpec};
 
 /// The most alternatives a logprobs request may ask for
 /// (`MTPLX_PROMPT_LOGPROBS_MAX`'s default).
@@ -288,6 +289,9 @@ pub struct ChatParams {
     pub logprobs_top_k: Option<usize>,
     /// `metadata`.
     pub metadata: Option<Value>,
+    /// The validated constrained-decoding grammar from `response_format`
+    /// (`None` when the field is absent, null or `type: "text"`).
+    pub response_format: Option<ConstraintSpec>,
 }
 
 /// `body[key]`, else `body[alias]`.
@@ -383,13 +387,18 @@ impl ChatParams {
                 .and_then(|k| k.get("enable_thinking"))
                 .and_then(Value::as_bool)
         });
-        if let Some(format) = body.get("response_format").filter(|value| !value.is_null()) {
-            let kind = format.get("type").and_then(Value::as_str).unwrap_or("");
-            if kind != "text" {
-                return Err(ApiError::bad_request(
-                    "response_format constrained decoding is not supported by this server",
-                ));
-            }
+        let response_format = constrained::parse_response_format(
+            body.get("response_format").filter(|value| !value.is_null()),
+        )
+        .map_err(|error| ApiError::bad_request(error.message()))?;
+        // A constrained request's first token is logprobs'd from the raw row
+        // in the engine's one-token lane; this server has no masked logprobs
+        // path, so refuse the combination instead of reporting unconstrained
+        // logprobs for a constrained token.
+        if response_format.is_some() && logprobs_top_k.is_some() {
+            return Err(ApiError::bad_request(
+                "response_format constrained decoding cannot be combined with logprobs in this server",
+            ));
         }
         Ok(Self {
             messages,
@@ -408,6 +417,7 @@ impl ChatParams {
             tool_choice: body.get("tool_choice").filter(|v| !v.is_null()).cloned(),
             logprobs_top_k,
             metadata: body.get("metadata").filter(|v| v.is_object()).cloned(),
+            response_format,
         })
     }
 }
@@ -768,25 +778,159 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_response_format_is_rejected_not_ignored() {
+    fn response_format_is_parsed_validated_and_constrained() {
         let hi = json!([{"role": "user", "content": "Hi"}]);
-        for format in [
-            json!({"type": "json_object"}),
-            json!({"type": "json_schema", "json_schema": {"name": "x", "schema": {}}}),
-        ] {
-            let error =
-                ChatParams::parse(&json!({"messages": hi, "response_format": format})).unwrap_err();
-            assert_eq!(error.status, 400);
-            assert!(
-                error
-                    .message
-                    .contains("response_format constrained decoding is not supported")
-            );
-        }
+        // text and an absent field constrain nothing.
+        let plain = ChatParams::parse(&json!({"messages": hi})).unwrap();
+        assert!(plain.response_format.is_none());
+        let text = ChatParams::parse(&json!({"messages": hi, "response_format": {"type": "text"}}))
+            .unwrap();
+        assert!(text.response_format.is_none());
+
+        let object = ChatParams::parse(&json!({
+            "messages": hi,
+            "response_format": {"type": "json_object"}
+        }))
+        .unwrap();
+        let spec = object.response_format.expect("json_object compiles");
+        assert_eq!(spec.source_type().as_str(), "json_object");
+        assert!(spec.accepts(r#"{"answer": 42}"#));
+        assert!(!spec.accepts("[1, 2]"));
+
+        let schema = ChatParams::parse(&json!({
+            "messages": hi,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "answer",
+                    "strict": true,
+                    "schema": {
+                        "type": "object",
+                        "properties": {"answer": {"type": "integer"}},
+                        "required": ["answer"],
+                        "additionalProperties": false
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let spec = schema.response_format.expect("json_schema compiles");
+        assert_eq!(spec.source_type().as_str(), "json_schema");
+        assert_eq!(spec.name(), Some("answer"));
+        assert_eq!(spec.strict(), Some(true));
+        assert!(spec.accepts(r#"{"answer": 42}"#));
+        assert!(!spec.accepts(r#"{"answer": 4.2}"#));
+
+        // The lenient `schema` shape some clients send.
+        let lenient = ChatParams::parse(&json!({
+            "messages": hi,
+            "response_format": {"type": "json_schema", "schema": {"type": "object"}}
+        }))
+        .unwrap();
+        assert!(lenient.response_format.is_some());
+    }
+
+    #[test]
+    fn unsupported_response_formats_and_schemas_are_clear_400s() {
+        let hi = json!([{"role": "user", "content": "Hi"}]);
+        let error = ChatParams::parse(&json!({
+            "messages": hi,
+            "response_format": {"type": "yaml"}
+        }))
+        .unwrap_err();
+        assert_eq!(error.status, 400);
         assert!(
-            ChatParams::parse(&json!({"messages": hi, "response_format": {"type": "text"}}))
-                .is_ok()
+            error
+                .message
+                .contains("unsupported response_format type 'yaml'")
         );
+
+        let error = ChatParams::parse(&json!({
+            "messages": hi,
+            "response_format": {"type": "json_schema"}
+        }))
+        .unwrap_err();
+        assert_eq!(error.status, 400);
+        assert!(error.message.contains("requires json_schema.schema"));
+
+        let error = ChatParams::parse(&json!({
+            "messages": hi,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "x",
+                    "schema": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+                }
+            }
+        }))
+        .unwrap_err();
+        assert_eq!(error.status, 400);
+        assert!(error.message.contains("anyOf"));
+        assert!(error.message.starts_with("unsupported JSON Schema:"));
+
+        // Constrained first-token logprobs would report the raw row; refused
+        // rather than silently unconstrained.
+        let error = ChatParams::parse(&json!({
+            "messages": hi,
+            "max_tokens": 1,
+            "logprobs": true,
+            "top_logprobs": 2,
+            "response_format": {"type": "json_object"}
+        }))
+        .unwrap_err();
+        assert_eq!(error.status, 400);
+        assert!(error.message.contains("cannot be combined with logprobs"));
+    }
+
+    #[test]
+    fn responses_text_format_reaches_chat_constraints() {
+        use crate::responses::translate;
+        let conversion = translate(&json!({
+            "input": "Say hi.",
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": "greeting",
+                    "schema": {
+                        "type": "object",
+                        "properties": {"text": {"type": "string"}},
+                        "required": ["text"],
+                        "additionalProperties": false
+                    }
+                }
+            }
+        }))
+        .expect("translates");
+        let params = ChatParams::parse(&conversion.chat).expect("chat body parses");
+        let spec = params
+            .response_format
+            .expect("text.format maps to response_format");
+        assert_eq!(spec.name(), Some("greeting"));
+        assert!(spec.accepts(r#"{"text":"hi"}"#));
+        assert!(!spec.accepts(r#"{"text":1}"#));
+
+        let conversion = translate(&json!({
+            "input": "Say hi.",
+            "text": {"format": {"type": "json_object"}}
+        }))
+        .expect("translates");
+        let params = ChatParams::parse(&conversion.chat).expect("chat body parses");
+        assert_eq!(
+            params
+                .response_format
+                .expect("mapped")
+                .source_type()
+                .as_str(),
+            "json_object"
+        );
+
+        let conversion = translate(&json!({
+            "input": "Say hi.",
+            "text": {"format": {"type": "text"}}
+        }))
+        .expect("translates");
+        let params = ChatParams::parse(&conversion.chat).expect("chat body parses");
+        assert!(params.response_format.is_none());
     }
 
     #[test]

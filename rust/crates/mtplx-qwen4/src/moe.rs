@@ -3,7 +3,9 @@
 
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_along_axis, take_axis};
-use mtplx_mlx::mlx_rs::ops::{argpartition_axis, argsort_axis, sigmoid, softmax_axis, sum_axis};
+use mtplx_mlx::mlx_rs::ops::{
+    argpartition_axis, argsort_axis, concatenate, sigmoid, softmax_axis, split_equal, sum_axis,
+};
 use mtplx_mlx::moe_grouped::{self, Down, Parts};
 use mtplx_mlx::{
     FusedExperts, GroupedMoe, Lut4Half, Lut4Switch, QuantizedLinear, QuantizedSwitch, RoutePlan,
@@ -242,9 +244,30 @@ impl GateUp {
 /// One mixture-of-experts block: a router, 256 routed experts and a gated
 /// shared expert.
 pub struct SparseMoe {
-    /// The router (`gate`), `shared_expert.gate_proj` and
-    /// `shared_expert.up_proj`, joined under the expert join
-    /// ([`crate::Fusion::MoeJoin`]).
+    /// The router (`gate`) and the shared expert's gate/up projections: two
+    /// parts (`router`, `[gate | up]` as Python's `_FusedGateUpMLP` builds
+    /// them) when `MTPLX_FUSED_GATE_UP` is on, or three separate parts when it
+    /// is off. They stay separate in production even where the measured
+    /// glue's `MoeJoin` is on: Python always runs the router as its own
+    /// `self.gate` call, and joining it with the shared expert into 1280 rows
+    /// changes the router's prefill bits for 33 to 1024 rows (see below).
+    ///
+    /// `Projections` still supports a joined construction (the module tests
+    /// build one explicitly to prove the decode-width equivalence); `load`
+    /// deliberately does not take it.
+    ///
+    /// The two-part layout is what production's Optimized-Speed pack runs:
+    /// Python fuses the shared expert's gate and up into one quantized matmul
+    /// of `2 * shared_intermediate` rows (1024 on this pack), and MLX's
+    /// affine `quantized_matmul` is width-dependent for row counts 33 to 512:
+    /// one 1024-wide call rounds differently from two 512-wide calls there
+    /// (and a router joined with them into 1280 rows differs from the
+    /// separate 256-row call up to 1024 rows). A port that ran the shared
+    /// expert as two 512-row projections (or joined the router into it)
+    /// therefore diverged from production on every prompt whose prefill
+    /// chunk holds 33 to 512 rows, while matching at <=32 and >=513 rows.
+    /// `rust/tools/parity/fused_gateup_prefill_ref.py` records the widths and
+    /// row boundaries on this MLX.
     inputs: Projections<QuantizedLinear>,
     /// Whether the router's renorm runs compiled
     /// ([`crate::Fusion::MoeRenorm`]).
@@ -263,7 +286,7 @@ pub struct SparseMoe {
 
 impl SparseMoe {
     /// Take the weights of the expert block at `module` (`model.layers.N.mlp`),
-    /// its router and shared expert inputs joined when `join` is set, and
+    /// with the shared expert's gate/up fused under `MTPLX_FUSED_GATE_UP`, and
     /// with the compiled renorm when `renorm` is set.
     ///
     /// # Errors
@@ -272,22 +295,32 @@ impl SparseMoe {
     /// ([`Weights::switch`]), or when `lut4_lm` gate and up projections do
     /// not carry the same input signs, which production's fused path needs
     /// (`_assert_lut4_signs_equal`, `qwen4_exp.py:3174`).
-    pub fn load(weights: &mut Weights, module: &str, join: bool, renorm: bool) -> Result<Self> {
+    pub fn load(weights: &mut Weights, module: &str, _join: bool, renorm: bool) -> Result<Self> {
         let top_k = weights.config().text.num_experts_per_tok;
-        let inputs = ["gate", "shared_expert.gate_proj", "shared_expert.up_proj"]
-            .iter()
-            .map(|part| weights.quantized(&format!("{module}.{part}")))
-            .collect::<Result<Vec<_>>>()?;
+        let router = weights.quantized(&format!("{module}.gate"))?;
+        let shared_gate = weights.quantized(&format!("{module}.shared_expert.gate_proj"))?;
+        let shared_up = weights.quantized(&format!("{module}.shared_expert.up_proj"))?;
         let gate_proj = weights.switch(&format!("{module}.switch_mlp.gate_proj"))?;
         let up_proj = weights.switch(&format!("{module}.switch_mlp.up_proj"))?;
         same_signs(module, &gate_proj, &up_proj)?;
+        // Python's `_fuse_gate_up_sanitize` fuses the shared expert's gate and
+        // up (and, for a `lut4_lm` pack, the routed pair) under one switch.
+        // The routed pair's format is the pack's lut4 presence for that rule.
+        let has_lut4 = matches!(&gate_proj, ExpertSwitch::Lut4(_))
+            || matches!(&up_proj, ExpertSwitch::Lut4(_));
+        let fuse_gate_up = fused_gate_up_enabled(has_lut4);
+        let inputs = if fuse_gate_up {
+            vec![router, join_shared_gate_up(module, &shared_gate, &shared_up)?]
+        } else {
+            vec![router, shared_gate, shared_up]
+        };
         // Pairing is attempted only when the switch is on, so an affine pack is
         // never concatenated and then thrown away.
         // `down_proj` is loaded before the gate/up pair is built, because the
         // fused lane reads the down module's own rotation to decide the fold
         // (`_down_proj_h32_spec` takes `module.down_proj`).
         let down_proj = weights.switch(&format!("{module}.switch_mlp.down_proj"))?;
-        let paired = fused_gate_up_enabled()
+        let paired = fuse_gate_up
             .then(|| ExpertSwitch::pair("switch_mlp", &gate_proj, &up_proj))
             .transpose()?
             .flatten()
@@ -306,7 +339,12 @@ impl SparseMoe {
             GateUp::Paired,
         );
         let mut block = Self {
-            inputs: Projections::new(inputs, join)?,
+            // Never joined: Python's router is its own call, and a joined
+            // 1280-row projection rounds differently at prefill rows 33..1024
+            // from the router's 256-row call and the shared expert's 1024-row
+            // one. `Fusion::MoeJoin` only paid at decode widths on fp16 plus
+            // M2; the production M5 bf16 glue already measured it off.
+            inputs: Projections::new(inputs, false)?,
             renorm,
             gate_up,
             down_proj,
@@ -333,16 +371,25 @@ impl SparseMoe {
             } => moe_grouped::GateUp::Affine { gate, up },
             _ => return Ok(None),
         };
-        let [router, shared_gate, shared_up] = self.inputs.parts() else {
+        let parts = self.inputs.parts();
+        let Some(router) = parts.first() else {
             return Ok(None);
+        };
+        // `GroupedMoe` joins shared gate and up again, as Python's
+        // `moe_grouped_verify.install` does; from the fused projection those
+        // halves are row views of its `[gate | up]` pack.
+        let (shared_gate, shared_up) = match parts {
+            [_, joint] => shared_halves(joint)?,
+            [_, gate, up] => (gate.clone(), up.clone()),
+            _ => return Ok(None),
         };
         if !tensor_units() || self.top_k != moe_grouped::TOP_K {
             return Ok(None);
         }
         Ok(GroupedMoe::new(&Parts {
             router,
-            shared_gate,
-            shared_up,
+            shared_gate: &shared_gate,
+            shared_up: &shared_up,
             shared_down: &self.shared_down_proj,
             shared_expert_gate: &self.shared_expert_gate,
             gate_up,
@@ -409,9 +456,20 @@ impl SparseMoe {
         x: &Array,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<Array> {
-        let [router_logits, shared_gate_proj, shared_up_proj] =
-            <[Array; 3]>::try_from(self.inputs.forward(x)?)
-                .map_err(|parts| Error::Config(format!("{} expert projections", parts.len())))?;
+        let mut parts = self.inputs.forward(x)?.into_iter();
+        let router_logits = parts
+            .next()
+            .ok_or_else(|| Error::Config("the expert block has no router".into()))?;
+        let (shared_gate_proj, shared_up_proj) = match (parts.next(), parts.next(), parts.next()) {
+            (Some(gate_up), None, None) => split_shared_gate_up(&gate_up)?,
+            (Some(gate), Some(up), None) => (gate, up),
+            _ => {
+                return Err(Error::Config(format!(
+                    "{} shared expert projections",
+                    self.inputs.parts().len()
+                )));
+            }
+        };
         observe("router", &router_logits);
         // G4's census. The stock ops below are counted because no kernel-side counter can see them: the tile and
         // FWHT32 tallies only know about the port's own Metal kernels, so a census built from those alone would
@@ -564,30 +622,91 @@ fn fused_out_h32_enabled() -> bool {
 /// that is only half of what Python consults: `_fuse_gate_up_sanitize`
 /// (`qwen4_exp.py:5494-5501`) proceeds when that returns true **or** when the pack
 /// carries `lut4_lm` keys and the variable does not explicitly say off. Every
-/// `lut4_lm` pack is therefore paired by default, and the Optimized-Speed pack's own
-/// startup line says so: `sanitize fused gate+up: 80 modules`.
+/// `lut4_lm` pack is therefore fused by default, and the Optimized-Speed pack's own
+/// startup line says so: `sanitize fused gate+up: 80 modules`. For a pure affine
+/// pack the switch alone decides, exactly as Python's affine branch does.
 ///
-/// The port now matches that reading: paired unless explicitly falsy. It is safe
-/// rather than merely consistent, because pairing here is bit-inert --
-/// `lut4_tiles.metal:361-363` rounds each accumulator to the activation dtype
-/// before the product, and `a_paired_module_writes_and_shapes_the_product` asserts
-/// the fused arm equals the two-projection arm -- so this cannot move the port off
-/// whatever it currently matches. `ExpertSwitch::pair` still declines for an affine
-/// pack, exactly as Python's affine branch is a separate path.
+/// The switch fuses both the routed gate/up pair and the shared expert's
+/// gate/up. Routing is where the two halves differ numerically: the routed
+/// `lut4_lm` pairing is bit-inert (the tile kernel's epilogue rounds each
+/// accumulator to the activation dtype before the product), while the affine
+/// shared expert's fusion changes the quantized matmul's output width from
+/// two 512-row calls to one 1024-row call. MLX's affine `quantized_matmul`
+/// rounds differently across widths for 33 to 512 rows, so production's fused
+/// shared expert differs from the unfused arm there (see [`SparseMoe`] and
+/// `rust/tools/parity/fused_gateup_prefill_ref.py`). The port must run the
+/// same fused width production does, not merely keep its pairing bit-inert.
 ///
-/// What it buys, measured on served greedy AR over the Speed pack: 18.67/19.48/20.76
-/// to 16.66/17.50/17.83 ms a token at 61/2,105/8,249 prompt tokens, and the same
-/// sign in sampled mode.
-///
-/// This is *not* the gate the README describes as pending. That gate asks whether
-/// the port's pairing reproduces **Python's fused tokens**, and the digests in
-/// `results/lane-speed-*` say Python's single switch moves bits at the short prompt
-/// even with the grouped lane off. If matching Python's fused arm bit for bit is a
-/// requirement, the correct response is to set `MTPLX_FUSED_GATE_UP=0`, not to leave
-/// the default stock -- but note that the port then matches Python's *stock* arm,
-/// which is what the port's whole parity record is written against.
-fn fused_gate_up_enabled() -> bool {
-    pairs_unless_explicitly_off(std::env::var("MTPLX_FUSED_GATE_UP").ok().as_deref())
+/// `has_lut4` is whether the pack carries `lut4_lm` weights (its routed gate/up
+/// are one on the Optimized-Speed pack, while the Quality pack's are affine).
+fn fused_gate_up_enabled(has_lut4: bool) -> bool {
+    fused_gate_up_from(std::env::var("MTPLX_FUSED_GATE_UP").ok().as_deref(), has_lut4)
+}
+
+/// [`fused_gate_up_enabled`] for an explicit switch value and pack kind, for
+/// tests and diagnostics.
+fn fused_gate_up_from(raw: Option<&str>, has_lut4: bool) -> bool {
+    gate_up_switch(raw) || (has_lut4 && pairs_unless_explicitly_off(raw))
+}
+
+/// Join the shared expert's gate and up projections along their output rows,
+/// Python's `_FusedGateUpMLP` (`gu_w = concatenate([gate, up], axis=0)`).
+fn join_shared_gate_up(
+    module: &str,
+    gate: &QuantizedLinear,
+    up: &QuantizedLinear,
+) -> Result<QuantizedLinear> {
+    let same = |a: &Array, b: &Array| {
+        a.dtype() == b.dtype() && a.ndim() == 2 && a.shape()[1..] == b.shape()[1..]
+    };
+    if gate.bits != up.bits
+        || gate.group_size != up.group_size
+        || !same(&gate.weight, &up.weight)
+        || !same(&gate.scales, &up.scales)
+        || !same(&gate.biases, &up.biases)
+    {
+        return Err(Error::Config(format!(
+            "{module}: shared_expert gate/up cannot be fused"
+        )));
+    }
+    let join = |pick: fn(&QuantizedLinear) -> &Array| -> Result<Array> {
+        Ok(concatenate(&[pick(gate), pick(up)], 0)?)
+    };
+    Ok(QuantizedLinear {
+        weight: join(|p| &p.weight)?,
+        scales: join(|p| &p.scales)?,
+        biases: join(|p| &p.biases)?,
+        group_size: gate.group_size,
+        bits: gate.bits,
+    })
+}
+
+/// Split a fused `[gate | up]` shared projection's output into its halves.
+fn split_shared_gate_up(gate_up: &Array) -> Result<(Array, Array)> {
+    let halves = split_equal(gate_up, 2, -1)?;
+    let [gate, up] = <[Array; 2]>::try_from(halves)
+        .map_err(|parts| Error::Config(format!("{} shared expert halves", parts.len())))?;
+    Ok((gate, up))
+}
+
+/// The two row views of a fused shared expert projection, for the grouped
+/// expert lane's own packing.
+fn shared_halves(joined: &QuantizedLinear) -> Result<(QuantizedLinear, QuantizedLinear)> {
+    let rows = joined.out_features();
+    if rows <= 0 || rows % 2 != 0 {
+        return Err(Error::Config(format!(
+            "a fused shared expert projection of {rows} rows"
+        )));
+    }
+    let half = rows / 2;
+    let view = |start: i32, stop: i32| QuantizedLinear {
+        weight: joined.weight.index(start..stop),
+        scales: joined.scales.index(start..stop),
+        biases: joined.biases.index(start..stop),
+        group_size: joined.group_size,
+        bits: joined.bits,
+    };
+    Ok((view(0, half), view(half, rows)))
 }
 
 /// Python's `lut4_lm` reading of one value: on unless the string is explicitly
@@ -992,5 +1111,227 @@ mod tests {
                 "{same:?} must read the same either way"
             );
         }
+    }
+
+    /// The Optimized-Speed pack's shared expert as Python's `_FusedGateUpMLP`
+    /// builds it (`fused`: one 1024-row gate/up projection) or as its unfused
+    /// arm does (two 512-row projections), with the router separate in both.
+    fn quality_shared(fused: bool) -> Result<SparseMoe> {
+        let router = quantized(256, HIDDEN, 700)?;
+        let gate = quantized(512, HIDDEN, 701)?;
+        let up = quantized(512, HIDDEN, 702)?;
+        let inputs = if fused {
+            vec![
+                router,
+                super::join_shared_gate_up("shared_expert", &gate, &up)?,
+            ]
+        } else {
+            vec![router, gate, up]
+        };
+        Ok(SparseMoe {
+            inputs: Projections::new(inputs, false)?,
+            renorm: false,
+            gate_up: super::GateUp::Apart {
+                gate: super::ExpertSwitch::Affine(switch(256, 64, HIDDEN, 703)?),
+                up: super::ExpertSwitch::Affine(switch(256, 64, HIDDEN, 704)?),
+            },
+            down_proj: super::ExpertSwitch::Affine(switch(256, HIDDEN, 64, 705)?),
+            shared_down_proj: quantized(HIDDEN, 512, 706)?,
+            shared_expert_gate: quantized(1, HIDDEN, 707)?,
+            top_k: 8,
+            fused: None,
+        })
+    }
+
+    /// Production's fused shared expert is one 1024-row quantized matmul (the
+    /// router stays its own 256-row projection). Its block output moves away
+    /// from the unfused arm exactly where MLX's affine `quantized_matmul`
+    /// moves with width: 32 rows unchanged, 33 to 512 changed, 513 and up
+    /// unchanged again. This is the `MTPLX_FUSED_GATE_UP=1` prefill difference
+    /// the README recorded as "unchanged at 32, changed at 33"; the port used
+    /// to run the unfused layout and so diverged on the autumn prompt's 34/35
+    /// prefill rows while matching on the 30-row ocean prompt.
+    #[test]
+    fn fused_shared_gate_up_matches_pythons_width_boundaries() -> Result<()> {
+        let separate = quality_shared(false)?;
+        let fused = quality_shared(true)?;
+        assert_eq!(fused.inputs.parts().len(), 2);
+        assert_eq!(fused.inputs.parts()[0].out_features(), 256, "router");
+        assert_eq!(fused.inputs.parts()[1].out_features(), 1024, "gate | up");
+        for (rows, same) in [
+            (32_i32, true),
+            (33, false),
+            (35, false),
+            (64, false),
+            (256, false),
+            (512, false),
+            (513, true),
+            (1024, true),
+        ] {
+            let x = bf16_normal(&[1, rows, HIDDEN], 900 + rows as u64)?;
+            let want = separate.forward(&x)?;
+            let got = fused.forward(&x)?;
+            assert_eq!(same_bits(&got, &want)?, same, "{rows} rows");
+        }
+        Ok(())
+    }
+
+    /// The shared expert follows Python's two clauses: a `lut4_lm` pack fuses
+    /// by default, an affine pack only when the environment asks.
+    #[test]
+    fn the_fused_switch_reads_the_pack_kind() {
+        for (raw, has_lut4, want) in [
+            (None, true, true),
+            (None, false, false),
+            (Some("0"), true, false),
+            (Some("0"), false, false),
+            (Some("1"), true, true),
+            (Some("1"), false, true),
+            (Some("maybe"), true, true),
+            (Some("maybe"), false, false),
+        ] {
+            assert_eq!(
+                super::fused_gate_up_from(raw, has_lut4),
+                want,
+                "{raw:?} {has_lut4}"
+            );
+        }
+    }
+
+    /// The shared-expert projections against `rust/tools/parity/fused-gateup-prefill-ref.json`:
+    /// Python's deterministic packed weights and inputs, with the digests of
+    /// every layout's quantized matmul. The port's production layout is the
+    /// 1024-row fused gate/up (plus its separate 256-row router), and its
+    /// output digest must equal Python's production `_FusedGateUpMLP` call at
+    /// every row count, including the 33..512 band where the 1024- and
+    /// 512-row calls diverge.
+    #[test]
+    fn fused_shared_gate_up_matches_productions_prefill_fixture() -> Result<()> {
+        use mtplx_mlx::QuantizedLinear;
+        use mtplx_mlx::mlx_rs::ops::concatenate;
+        use mtplx_mlx::mlx_rs::{Array, Dtype};
+        use serde_json::Value;
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write as _;
+
+        fn packed(out: i32, inputs: i32) -> Result<Array> {
+            let mut words = Vec::with_capacity((out * inputs / 4) as usize);
+            for r in 0..out as u32 {
+                for c in 0..(inputs / 4) as u32 {
+                    let b0 = (r * 37 + c * 11 + 3) % 256;
+                    let b1 = (r * 17 + c * 29 + 5) % 256;
+                    let b2 = (r * 7 + c * 43 + 9) % 256;
+                    let b3 = (r * 53 + c * 3 + 13) % 256;
+                    words.push(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24));
+                }
+            }
+            Ok(Array::from_slice(&words, &[out, inputs / 4]))
+        }
+        fn scales(out: i32, inputs: i32) -> Result<Array> {
+            let groups = inputs / 64;
+            let mut values = Vec::with_capacity((out * groups) as usize);
+            for r in 0..out as u32 {
+                for g in 0..groups as u32 {
+                    values.push((1 + ((r * 5 + g * 3 + 1) % 7)) as f32 / 128.0);
+                }
+            }
+            Ok(Array::from_slice(&values, &[out, groups]).as_dtype(Dtype::Bfloat16)?)
+        }
+        fn biases(out: i32, inputs: i32) -> Result<Array> {
+            let groups = inputs / 64;
+            let mut values = Vec::with_capacity((out * groups) as usize);
+            for r in 0..out as u32 {
+                for g in 0..groups as u32 {
+                    values.push((((r * 3 + g * 7 + 2) % 8) as f32 - 4.0) / 256.0);
+                }
+            }
+            Ok(Array::from_slice(&values, &[out, groups]).as_dtype(Dtype::Bfloat16)?)
+        }
+        fn activation(rows: i32) -> Result<Array> {
+            let mut values = Vec::with_capacity((rows * HIDDEN) as usize);
+            for r in 0..rows as u32 {
+                for c in 0..HIDDEN as u32 {
+                    values.push((((r * 13 + c * 7) % 17) as f32 - 8.0) / 64.0);
+                }
+            }
+            Ok(Array::from_slice(&values, &[rows, HIDDEN]).as_dtype(Dtype::Bfloat16)?)
+        }
+        fn digest(array: &Array) -> Result<String> {
+            let bits = array.view_dtype(Dtype::Uint16)?.contiguous()?;
+            bits.eval()?;
+            let mut hash = Sha256::new();
+            for word in bits.as_slice::<u16>() {
+                hash.update(word.to_le_bytes());
+            }
+            Ok(hash.finalize().iter().fold(String::new(), |mut hex, byte| {
+                write!(hex, "{byte:02x}").expect("a string takes text");
+                hex
+            }))
+        }
+        let linear = |out: i32, inputs: i32| -> Result<QuantizedLinear> {
+            Ok(QuantizedLinear {
+                weight: packed(out, inputs)?,
+                scales: scales(out, inputs)?,
+                biases: biases(out, inputs)?,
+                group_size: 64,
+                bits: 8,
+            })
+        };
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/parity/fused-gateup-prefill-ref.json");
+        let text = std::fs::read_to_string(&path).map_err(|error| {
+            crate::Error::Config(format!("{}: {error}", path.display()))
+        })?;
+        let doc: Value = serde_json::from_str(&text).map_err(|error| {
+            crate::Error::Config(format!("fused-gateup-prefill-ref.json: {error}"))
+        })?;
+        let router = linear(256, HIDDEN)?;
+        let gate = linear(512, HIDDEN)?;
+        let up = linear(512, HIDDEN)?;
+        let fused = super::join_shared_gate_up("shared_expert", &gate, &up)?;
+        let joined = QuantizedLinear {
+            weight: concatenate(&[&router.weight, &gate.weight, &up.weight], 0)?,
+            scales: concatenate(&[&router.scales, &gate.scales, &up.scales], 0)?,
+            biases: concatenate(&[&router.biases, &gate.biases, &up.biases], 0)?,
+            group_size: 64,
+            bits: 8,
+        };
+        let rows = doc["rows"].as_object().ok_or_else(|| {
+            crate::Error::Config("fused-gateup-prefill-ref.json has no rows".into())
+        })?;
+        let mut compared = 0;
+        for (name, entry) in rows {
+            let count: i32 = name.parse().map_err(|_| {
+                crate::Error::Config(format!("fused-gateup-prefill-ref.json row {name}"))
+            })?;
+            let x = activation(count)?;
+            let qmm = &entry["digest"]["qmm"];
+            let check = |name: &str, array: &Array| -> Result<()> {
+                let want = qmm[name].as_str().ok_or_else(|| {
+                    crate::Error::Config(format!("fixture lacks qmm digest {name}"))
+                })?;
+                assert_eq!(digest(array)?, want, "{name} at {count} rows");
+                Ok(())
+            };
+            check("router_256", &router.forward(&x)?)?;
+            check("separate_gate_512", &gate.forward(&x)?)?;
+            check("separate_up_512", &up.forward(&x)?)?;
+            let fused_out = fused.forward(&x)?;
+            check("fused_gu_1024", &fused_out)?;
+            check("joined_1280", &joined.forward(&x)?)?;
+            // Python's production fused shared-expert call (DQ-GEMM from 512
+            // rows) has the same digest as the port's qmm at this width.
+            let production = entry["digest"]["production"]["fused_gu_1024"]
+                .as_str()
+                .ok_or_else(|| crate::Error::Config("fixture lacks production digest".into()))?;
+            assert_eq!(
+                digest(&fused_out)?,
+                production,
+                "production fused shared expert at {count} rows"
+            );
+            compared += 1;
+        }
+        assert!(compared >= 10, "fixture rows compared: {compared}");
+        Ok(())
     }
 }

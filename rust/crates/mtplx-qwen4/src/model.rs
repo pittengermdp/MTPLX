@@ -1,5 +1,8 @@
 //! The text model: `Qwen4ExpTextModel._forward` and `TextModel.__call__` on
-//! the stock path (no deferred combine, no compiled decode runs).
+//! the stock path (no deferred combine). An opt-in compiled-GDN lane
+//! ([`compiled_gdn`]) runs contiguous non-PLE linear-attention layers through
+//! shaped `mx.compile` graphs; it is off unless
+//! `MTPLX_COMPILED_GDN`/`MTPLX_QWEN4EXP_COMPILE` enables it.
 
 use std::path::Path;
 use std::rc::Rc;
@@ -34,6 +37,8 @@ use crate::{Error, Result};
 
 #[cfg(feature = "class-timing")]
 pub mod class_timing;
+#[path = "compiled_gdn.rs"]
+pub mod compiled_gdn;
 mod snapshot;
 mod whole;
 
@@ -305,7 +310,7 @@ const DECODE_PREFETCH_MAX_POSITIONS: usize = 64;
 pub struct Model {
     config: Config,
     embed: Embedding,
-    layers: Vec<Layer>,
+    layers: Vec<Rc<Layer>>,
     final_mixer: GatedResidual,
     lm_head: QuantizedLinear,
     rope: Rope,
@@ -324,6 +329,9 @@ pub struct Model {
     hc_q8: bool,
     /// The whole-verify replay site, when the switch asked for one.
     whole: Option<whole::WholeVerify>,
+    /// The opt-in compiled-GDN runs, when `MTPLX_COMPILED_GDN` /
+    /// `MTPLX_QWEN4EXP_COMPILE` enabled the lane at load.
+    compiled_gdn: Option<compiled_gdn::CompiledGdn>,
 }
 
 /// The caches one forward reads and writes: one sequence's, or one new row
@@ -464,7 +472,7 @@ impl Model {
             } else {
                 None
             };
-            layers.push(Layer {
+            layers.push(Rc::new(Layer {
                 ple,
                 attn_hc: hyper(&mut weights, &format!("{base}.attn_hyper_connection"), true)?,
                 mixer,
@@ -476,7 +484,7 @@ impl Model {
                     glue.has(Fusion::MoeRenorm),
                 )?,
                 replay,
-            });
+            }));
         }
         let final_mixer = hyper(&mut weights, "model.hyper_connection_mixer", false)?;
         let hc_q8 = final_mixer.has_verify_pack()
@@ -507,6 +515,11 @@ impl Model {
         } else {
             None
         };
+        let compiled_gdn = if compiled_gdn::enabled() {
+            Some(compiled_gdn::CompiledGdn::new(&layers))
+        } else {
+            None
+        };
         Ok((
             Self {
                 config,
@@ -523,6 +536,7 @@ impl Model {
                 glue,
                 hc_q8,
                 whole,
+                compiled_gdn,
             },
             report,
         ))
@@ -549,6 +563,14 @@ impl Model {
             self.draft_vocab = DraftVocab::cut(&self.lm_head)?;
         }
         Ok(())
+    }
+
+    /// What the draft head installed for drafting reports: the original and
+    /// draft-only layouts, FRSPEC's compact table, and the port's identity
+    /// over the installed rows. `None` until a drafter has cut the head.
+    #[must_use]
+    pub fn draft_head_receipt(&self) -> Option<&crate::draft_head::DraftHeadReceipt> {
+        self.draft_vocab.as_ref().map(DraftVocab::receipt)
     }
 
     /// Whether the model rotates image rows at three-axis M-RoPE positions
@@ -992,6 +1014,15 @@ impl Model {
         self.hc_q8
     }
 
+    /// What the compiled-GDN lane has planned, proven, served and fallen back
+    /// on, or `None` when the lane was not enabled at load.
+    #[must_use]
+    pub fn compiled_gdn_report(&self) -> Option<compiled_gdn::Report> {
+        self.compiled_gdn
+            .as_ref()
+            .map(compiled_gdn::CompiledGdn::report)
+    }
+
     /// What launch replay has recorded and refused, or `None` for a model loaded without it ([`LaunchReplay`]).
     #[must_use]
     pub fn replay_report(&self) -> Option<ReplayReport> {
@@ -1400,7 +1431,28 @@ impl Model {
         } else {
             Early::Decode(0)
         };
-        for (index, layer) in self.layers.iter().enumerate() {
+        // Compiled GDN runs cover contiguous non-PLE linear layers at
+        // 1..=4 rows / 1..=16 lanes without taps. A run keeps no per-layer
+        // observer values; its final layer output is observed, and layers the
+        // lane does not cover keep the per-layer events below.
+        let compiled_eligible =
+            early_launch && tap_layers.is_empty() && self.compiled_gdn.is_some();
+        let mut index = 0;
+        while index < self.layers.len() {
+            if compiled_eligible {
+                if let Some(compiled) = &self.compiled_gdn {
+                    if let Some((next, last)) =
+                        compiled.try_run(index, &hidden, caches, q8, rows, batch, tap_layers)
+                    {
+                        hidden = next;
+                        observe(&format!("layer_{last:02}"), &hidden);
+                        early.launch(last, &hidden, caches)?;
+                        index = last + 1;
+                        continue;
+                    }
+                }
+            }
+            let layer = &self.layers[index];
             let missing = || Error::Config(format!("a cache has no layer {index}"));
             let mut lane_layers: Vec<&mut LayerCache>;
             let layer_caches = match caches {
@@ -1425,6 +1477,7 @@ impl Model {
             hidden = next;
             observe(&format!("layer_{index:02}"), &hidden);
             early.launch(index, &hidden, caches)?;
+            index += 1;
         }
         let last = self.layers.len().saturating_sub(1);
         let tap_last = tap_layers.contains(&last);

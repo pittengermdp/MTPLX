@@ -409,4 +409,103 @@ char* replay_native_apply(
   });
 }
 
+char* replay_native_submit(
+    const void* program, const void* const* inputs, size_t inputs_len,
+    const void* stream) {
+  (void)stream;
+  return guarded([&]() -> std::string {
+    if (program == nullptr) {
+      return "missing program";
+    }
+    NativeProgram& handle = *static_cast<NativeProgram*>(
+        const_cast<void*>(program));
+    Program& sealed = *handle.program;
+    if (inputs_len != sealed.inputs.size()) {
+      return "input count";
+    }
+    std::vector<const mx::array*> given;
+    given.reserve(inputs_len);
+    for (size_t i = 0; i < inputs_len; ++i) {
+      given.push_back(&as_array(inputs[i]));
+    }
+    return native_engine().submit(handle.program, given, default_options());
+  });
+}
+
+char* replay_native_collect(
+    const void* program, void** outputs, size_t outputs_len,
+    uint64_t timeout_ns, int32_t* status) {
+  return guarded([&]() -> std::string {
+    if (status != nullptr) {
+      *status = 2;
+    }
+    if (program == nullptr) {
+      return "missing program";
+    }
+    NativeProgram& handle = *static_cast<NativeProgram*>(
+        const_cast<void*>(program));
+    Program& sealed = *handle.program;
+    if (outputs_len != sealed.outputs.size()) {
+      return "output count";
+    }
+    std::vector<mx::array> made;
+    made.reserve(outputs_len);
+    std::string reason = native_engine().collect(&made, timeout_ns);
+    if (reason == "pending") {
+      if (status != nullptr) {
+        *status = 1;
+      }
+      return "";
+    }
+    if (!reason.empty()) {
+      return reason;
+    }
+    if (made.size() != outputs_len) {
+      return "output count";
+    }
+    std::vector<std::unique_ptr<mx::array>> holders;
+    holders.reserve(outputs_len);
+    for (mx::array& one : made) {
+      holders.push_back(std::make_unique<mx::array>(std::move(one)));
+    }
+    for (size_t i = 0; i < outputs_len; ++i) {
+      outputs[i] = holders[i].release();
+    }
+    if (status != nullptr) {
+      *status = 0;
+    }
+    return "";
+  });
+}
+
+void replay_native_give_up(const void* program) {
+  (void)program;
+  native_engine().give_up();
+}
+
+bool replay_native_in_flight(const void* program) {
+  (void)program;
+  return native_engine().in_flight();
+}
+
+void replay_native_last_stats(const void* program, ReplayRunStats* out) {
+  (void)program;
+  if (out == nullptr) {
+    return;
+  }
+  const RunStats& stats = native_engine().last();
+  out->launches = stats.launches;
+  out->command_buffers = stats.command_buffers;
+  out->encode_ns = stats.encode_ns;
+  out->gpu_ns = stats.gpu_ns;
+  out->wall_ns = stats.wall_ns;
+  out->prepare_ns = stats.prepare_ns;
+  out->cpu_ns = stats.cpu_ns;
+  out->wait_ns = stats.wait_ns;
+  out->binds = stats.binds;
+  out->binds_skipped = stats.binds_skipped;
+  out->passes = stats.passes;
+  out->barriers = stats.barriers;
+}
+
 }  // extern "C"

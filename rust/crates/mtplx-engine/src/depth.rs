@@ -57,6 +57,13 @@ pub(crate) fn enabled() -> bool {
     *SWITCHED.get_or_init(|| crate::switch_set(SWITCH).unwrap_or(false))
 }
 
+/// The candidate widths a lane with this ceiling may verify. Production's
+/// block-size-8 default is the pair `[4, 8]`; a smaller ceiling keeps only
+/// the widths it can serve. Reported in status as `block_draft_candidates`.
+pub(crate) fn candidates_for_width(width: usize) -> Vec<usize> {
+    candidates_for(width)
+}
+
 /// The widths one lane with this ceiling may verify.
 fn candidates_for(width: usize) -> Vec<usize> {
     // Production's block-size-8 default is the pair, not every width between.

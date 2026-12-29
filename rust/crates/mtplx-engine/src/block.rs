@@ -104,6 +104,9 @@ impl Engine {
         mut taps: Vec<Array>,
     ) -> Result<(i64, Array)> {
         let _v3 = mtplx_qwen4::HcV3Suspend::enter();
+        // Python's block prefill is one multi-row forward; this one-row finish
+        // stands in for the last row of that forward, not for an S = 1 decode.
+        let _no_fused_gdn = mtplx_qwen4::GdnStepFusedSuspend::enter();
         let (logits, last_taps) = self.model.forward_tapped(&[vec![last]], cache, Some(1))?;
         let logits = logits.ok_or_else(|| Error::Request("the model returned no logits".into()))?;
         taps.push(last_taps);

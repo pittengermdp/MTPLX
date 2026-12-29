@@ -11,11 +11,14 @@ pub mod block;
 mod block_kernels;
 pub mod causal;
 pub mod config;
+pub mod draft_head;
 mod draft_vocab;
 pub mod fused;
 pub mod gdn;
 mod gdn_prefill;
 mod gdn_step;
+mod gdn_step_fused;
+pub use gdn_step_fused::Suspend as GdnStepFusedSuspend;
 pub mod glue;
 pub mod gqa_verify;
 pub mod hc_q8;
@@ -62,7 +65,11 @@ pub use replay::LaunchReplay;
 pub use vision::VisionPrompt;
 
 /// The live key count the fixed-capacity dense verify lane serves.
-pub const FIXED_DENSE_KEYS: i32 = 256;
+/// Rows a fixed-capacity dense verify bank reserves: production's dense-lane
+/// bucket (1,024 rows, the first attention class at the served head width).
+/// The dense kernel reads the live key count as an input, so a bank of this
+/// capacity serves every request whose context plus budget fits inside it.
+pub const FIXED_DENSE_KEYS: i32 = 1024;
 
 use mtplx_mlx::mlx_rs::error::Exception;
 

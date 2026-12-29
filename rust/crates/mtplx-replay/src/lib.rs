@@ -32,5 +32,5 @@ pub use builder::Refusal;
 pub use program::Program;
 pub use record::{Pins, Recorded, Recorder, ReplayError};
 pub use recording::Recording;
-pub use sealed::Sealed;
+pub use sealed::{RunStats, Sealed};
 pub use site::{Report, Site};

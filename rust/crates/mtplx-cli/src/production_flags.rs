@@ -12,6 +12,27 @@ use clap::Args;
 use mtplx_engine::DraftMode;
 use serde_json::{Map, Value, json};
 
+/// The environment variables the draft-head flags publish to the model
+/// crate's draft-head selection.
+const DRAFT_HEAD_BITS_ENV: &str = "MTPLX_RS_DRAFT_LM_HEAD_BITS";
+const DRAFT_HEAD_GROUP_ENV: &str = "MTPLX_RS_DRAFT_LM_HEAD_GROUP_SIZE";
+const DRAFT_HEAD_MODE_ENV: &str = "MTPLX_RS_DRAFT_LM_HEAD_MODE";
+/// The environment variable the engine reads to arm its cost/acceptance
+/// block-width controller.
+pub const DEPTH_CONTROLLER_ENV: &str = "MTPLX_RS_DEPTH_CONTROLLER";
+
+/// The block-width policy a production launch resolves to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockWidthPolicy {
+    /// The width the block drafter is loaded with.
+    pub width: usize,
+    /// Whether `--adaptive-block-width`'s long-context cap applies.
+    pub adaptive_cap: bool,
+    /// Whether the cost/acceptance width controller is armed for sampled
+    /// requests (production's candidates 4 and 8 at width 8).
+    pub depth_controller: bool,
+}
+
 /// The Python production flags the Rust server understands.
 #[derive(Args, Debug, Clone, Default)]
 pub struct ProductionFlags {
@@ -222,6 +243,7 @@ impl ProductionFlags {
         {
             bail!("--draft-lm-head-mode must be affine");
         }
+        self.validate_draft_head_environment(|name| std::env::var(name).ok())?;
         if let Some(source) = self.draft_sampler_source.as_deref()
             && !source.eq_ignore_ascii_case("default")
         {
@@ -279,6 +301,63 @@ impl ProductionFlags {
             && active == 0
         {
             bail!("--max-active-requests must be positive");
+        }
+        Ok(())
+    }
+
+    /// Refuse a draft-head or FRSPEC environment the port would otherwise
+    /// accept and silently ignore. The values are passed in so tests can
+    /// exercise the rules without touching the process environment.
+    ///
+    /// # Errors
+    ///
+    /// Fails for an unsupported head layout, vocabulary, row count, pack bit
+    /// width or the legacy head swap.
+    fn validate_draft_head_environment(
+        &self,
+        get: impl Fn(&str) -> Option<String>,
+    ) -> Result<()> {
+        let get = |name: &str| get(name).map(|value| value.trim().to_owned());
+        let nonempty = |name: &str| get(name).filter(|value| !value.is_empty());
+        if let Some(bits) = nonempty("MTPLX_RS_DRAFT_LM_HEAD_BITS")
+            && !matches!(bits.as_str(), "4" | "8")
+        {
+            bail!("MTPLX_RS_DRAFT_LM_HEAD_BITS={bits:?}: expected 4 or 8");
+        }
+        if let Some(group) = nonempty("MTPLX_RS_DRAFT_LM_HEAD_GROUP_SIZE")
+            && group != "64"
+        {
+            bail!("MTPLX_RS_DRAFT_LM_HEAD_GROUP_SIZE={group:?}: expected 64");
+        }
+        if let Some(mode) = nonempty("MTPLX_RS_DRAFT_LM_HEAD_MODE")
+            && !mode.eq_ignore_ascii_case("affine")
+        {
+            bail!("MTPLX_RS_DRAFT_LM_HEAD_MODE={mode:?}: expected affine");
+        }
+        if let Some(vocab) = nonempty("MTPLX_FRSPEC_VOCAB")
+            && vocab != "builtin:qwen38-code-64k"
+        {
+            bail!(
+                "MTPLX_FRSPEC_VOCAB={vocab:?}: the Rust port serves only builtin:qwen38-code-64k"
+            );
+        }
+        if let Some(n) = nonempty("MTPLX_FRSPEC_N")
+            && n != "65536"
+        {
+            bail!("MTPLX_FRSPEC_N={n:?}: the built-in vocabulary only supports 65536 rows");
+        }
+        if let Some(pack) = nonempty("MTPLX_FRSPEC_PACK_BITS")
+            && pack != "4"
+        {
+            bail!("MTPLX_FRSPEC_PACK_BITS={pack:?}: the Rust port packs the compact draft head at 4 bits");
+        }
+        if let Some(legacy) = nonempty("MTPLX_FRSPEC_LEGACY")
+            && matches!(
+                legacy.to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on" | "enabled"
+            )
+        {
+            bail!("MTPLX_FRSPEC_LEGACY is not supported by the Rust port");
         }
         Ok(())
     }
@@ -397,7 +476,11 @@ impl ProductionFlags {
 
     /// The block-drafter width Python installs by default: the turbo profile
     /// loads the width-8 drafter whenever the pack has one and the launch is
-    /// not AR-only, with adaptive capping to 4 rows on long prompts.
+    /// not AR-only. Production keeps that width for greedy lossless requests
+    /// and lets its cost/acceptance controller choose between 4 and 8 for
+    /// sampled requests; unlike the port's explicit `--adaptive-block-width`
+    /// it does not narrow to 4 at a fixed 2,048-token prompt threshold.
+    /// [`ProductionFlags::block_width_policy`] resolves the whole policy.
     #[must_use]
     pub fn auto_block_width(&self, has_block: bool) -> Option<usize> {
         let turbo = self
@@ -409,6 +492,51 @@ impl ProductionFlags {
             .as_deref()
             .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("ar"));
         (turbo && has_block && !ar).then_some(8)
+    }
+
+    /// Resolve the production block-width policy for a launch.
+    ///
+    /// The auto width (turbo profile, block drafter present, not AR) is the
+    /// production width 8 with no context cap and with the cost/acceptance
+    /// width controller armed for sampled requests. An explicit
+    /// `--block-width` keeps its existing meaning: a fixed width, plus the
+    /// long-context cap only if `--adaptive-block-width` was also passed. An
+    /// explicit width is a pin, so it leaves the controller off.
+    #[must_use]
+    pub fn block_width_policy(
+        &self,
+        has_block: bool,
+        block_width: usize,
+        adaptive_cap: bool,
+    ) -> BlockWidthPolicy {
+        if block_width == 0
+            && let Some(width) = self.auto_block_width(has_block)
+        {
+            BlockWidthPolicy {
+                width,
+                adaptive_cap: false,
+                depth_controller: true,
+            }
+        } else {
+            BlockWidthPolicy {
+                width: block_width,
+                adaptive_cap,
+                depth_controller: false,
+            }
+        }
+    }
+
+    /// Publish the armed cost/acceptance width controller to the engine,
+    /// unless the operator set the switch themselves. Like
+    /// [`ProductionFlags::apply_environment`], called before the async
+    /// runtime and engine thread start.
+    pub fn apply_depth_controller(&self, armed: bool) {
+        if armed && std::env::var_os(DEPTH_CONTROLLER_ENV).is_none() {
+            // SAFETY: `serve` calls this on the main thread before the async
+            // runtime and engine worker exist; no other thread reads the
+            // environment yet.
+            unsafe { std::env::set_var(DEPTH_CONTROLLER_ENV, "1") };
+        }
     }
 
     /// Apply the flags that select engine kernels or process settings. The
@@ -462,6 +590,18 @@ impl ProductionFlags {
         if let Some(models) = self.retrieval_max_resident {
             set("MTPLX_RS_RETRIEVAL_MAX_RESIDENT", models.to_string());
         }
+        // The draft-head flags are the public surface; the model crate reads
+        // the layout once at load. Production's default is 4-bit/g64 affine,
+        // so an omitted flag leaves these unset.
+        if let Some(bits) = self.draft_lm_head_bits {
+            set(DRAFT_HEAD_BITS_ENV, bits.to_string());
+        }
+        if let Some(group) = self.draft_lm_head_group_size {
+            set(DRAFT_HEAD_GROUP_ENV, group.to_string());
+        }
+        if let Some(mode) = &self.draft_lm_head_mode {
+            set(DRAFT_HEAD_MODE_ENV, mode.trim().to_ascii_lowercase());
+        }
         if let Some(profile) = &self.profile {
             let profile = profile.trim().to_ascii_lowercase();
             set("MTPLX_RS_PROFILE", profile.clone());
@@ -475,6 +615,13 @@ impl ProductionFlags {
                     ("MTPLX_QWEN4_HC_VERIFY_READ", "1"),
                     ("MTPLX_PLE_FAST_DECODE", "1"),
                     ("MTPLX_RS_PLE_PRODUCTION", "1"),
+                    // Production's profile environment installs the compact
+                    // FRSPEC draft head; the defaults are the same, and an
+                    // explicit --draft-lm-head-bits 8 still packs the table
+                    // at 4 bits as the live profile does.
+                    ("MTPLX_FRSPEC_DRAFT", "1"),
+                    ("MTPLX_FRSPEC_PACK_BITS", "4"),
+                    ("MTPLX_FRSPEC_VOCAB", "builtin:qwen38-code-64k"),
                 ] {
                     if std::env::var_os(name).is_none() {
                         set(name, value.to_owned());
@@ -536,7 +683,7 @@ impl ProductionFlags {
 
 #[cfg(test)]
 mod tests {
-    use super::ProductionFlags;
+    use super::{BlockWidthPolicy, DEPTH_CONTROLLER_ENV, ProductionFlags};
 
     #[test]
     fn memory_budget_parses_like_pythons_byte_limit() {
@@ -624,6 +771,9 @@ mod tests {
             "MTPLX_QWEN4_HC_VERIFY_READ",
             "MTPLX_PLE_FAST_DECODE",
             "MTPLX_RS_PLE_PRODUCTION",
+            "MTPLX_FRSPEC_DRAFT",
+            "MTPLX_FRSPEC_PACK_BITS",
+            "MTPLX_FRSPEC_VOCAB",
         ];
         let previous: Vec<(&str, Option<std::ffi::OsString>)> = keys
             .iter()
@@ -663,10 +813,188 @@ mod tests {
         for name in ["MTPLX_RS_PRODUCTION_VERIFY", "MTPLX_FUSED_HC_V3"] {
             assert_eq!(value(name).as_deref(), Some("1"), "{name}");
         }
+        assert_eq!(value("MTPLX_FRSPEC_DRAFT").as_deref(), Some("1"));
+        assert_eq!(value("MTPLX_FRSPEC_PACK_BITS").as_deref(), Some("4"));
+        assert_eq!(
+            value("MTPLX_FRSPEC_VOCAB").as_deref(),
+            Some("builtin:qwen38-code-64k")
+        );
         assert_eq!(
             value("MTPLX_RS_BLOCK_PREFILL_ALL"),
             None,
             "the turbo profile keeps the block prompt split production's prefill matches"
         );
+    }
+
+    /// Production's width 8 is the auto width for the turbo profile, with no
+    /// fixed 2,048-token context cap, and its sampled cost/acceptance
+    /// controller is armed. An explicit `--block-width` stays a pin and
+    /// `--adaptive-block-width` keeps its long-context cap.
+    #[test]
+    fn production_width_policy_keeps_width_8_and_arms_the_controller() {
+        let turbo = ProductionFlags {
+            profile: Some("turbo".to_owned()),
+            ..ProductionFlags::default()
+        };
+        assert_eq!(turbo.auto_block_width(true), Some(8));
+        assert_eq!(
+            turbo.block_width_policy(true, 0, false),
+            BlockWidthPolicy {
+                width: 8,
+                adaptive_cap: false,
+                depth_controller: true,
+            }
+        );
+        assert_eq!(
+            turbo.block_width_policy(true, 8, false),
+            BlockWidthPolicy {
+                width: 8,
+                adaptive_cap: false,
+                depth_controller: false,
+            },
+            "an explicit --block-width 8 is a pin"
+        );
+        assert_eq!(
+            turbo.block_width_policy(true, 6, true),
+            BlockWidthPolicy {
+                width: 6,
+                adaptive_cap: true,
+                depth_controller: false,
+            }
+        );
+        assert_eq!(
+            turbo.block_width_policy(false, 0, false),
+            BlockWidthPolicy {
+                width: 0,
+                adaptive_cap: false,
+                depth_controller: false,
+            }
+        );
+        let stable = ProductionFlags {
+            profile: Some("stable".to_owned()),
+            ..ProductionFlags::default()
+        };
+        assert_eq!(stable.block_width_policy(true, 0, false).width, 0);
+
+        let previous = std::env::var_os(DEPTH_CONTROLLER_ENV);
+        // SAFETY: this test is the only writer of this switch in the CLI test
+        // binary and restores it before returning.
+        unsafe { std::env::remove_var(DEPTH_CONTROLLER_ENV) };
+        turbo.apply_depth_controller(true);
+        let armed = std::env::var(DEPTH_CONTROLLER_ENV).ok();
+        unsafe { std::env::set_var(DEPTH_CONTROLLER_ENV, "0") };
+        turbo.apply_depth_controller(true);
+        let operator = std::env::var(DEPTH_CONTROLLER_ENV).ok();
+        unsafe {
+            match &previous {
+                Some(value) => std::env::set_var(DEPTH_CONTROLLER_ENV, value),
+                None => std::env::remove_var(DEPTH_CONTROLLER_ENV),
+            }
+        }
+        assert_eq!(armed.as_deref(), Some("1"));
+        assert_eq!(
+            operator.as_deref(),
+            Some("0"),
+            "an operator switch is not overwritten"
+        );
+    }
+
+    /// The draft-head flags are validated and published to the environment
+    /// the model crate reads, so `--draft-lm-head-bits 8` reaches the head
+    /// instead of being accepted and ignored.
+    #[test]
+    fn draft_lm_head_flags_validate_and_publish_their_layout() {
+        let keys = [
+            "MTPLX_RS_DRAFT_LM_HEAD_BITS",
+            "MTPLX_RS_DRAFT_LM_HEAD_GROUP_SIZE",
+            "MTPLX_RS_DRAFT_LM_HEAD_MODE",
+        ];
+        let previous: Vec<(&str, Option<std::ffi::OsString>)> = keys
+            .iter()
+            .map(|key| (*key, std::env::var_os(key)))
+            .collect();
+        // SAFETY: this test is the only writer of these three variables in
+        // the CLI test binary and restores them before returning.
+        unsafe {
+            for key in keys {
+                std::env::remove_var(key);
+            }
+        }
+        let flags = ProductionFlags {
+            draft_lm_head_bits: Some(8),
+            draft_lm_head_group_size: Some(64),
+            draft_lm_head_mode: Some("affine".to_owned()),
+            ..ProductionFlags::default()
+        };
+        flags.validate().expect("the draft-head flags validate");
+        let applied = flags.apply_environment();
+        let observed: Vec<Option<String>> = keys.iter().map(|key| std::env::var(key).ok()).collect();
+        unsafe {
+            for (key, value) in &previous {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+        applied.expect("the draft-head flags apply");
+        assert_eq!(
+            observed,
+            vec![
+                Some("8".to_owned()),
+                Some("64".to_owned()),
+                Some("affine".to_owned())
+            ]
+        );
+        for (bits, group, mode) in [
+            (Some(6), None, None),
+            (None, Some(32), None),
+            (None, None, Some("symmetric")),
+        ] {
+            assert!(
+                ProductionFlags {
+                    draft_lm_head_bits: bits,
+                    draft_lm_head_group_size: group,
+                    draft_lm_head_mode: mode.map(str::to_owned),
+                    ..ProductionFlags::default()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+    }
+
+    /// An unsupported draft-head/FRSPEC environment is refused at launch
+    /// instead of being silently ignored by the engine.
+    #[test]
+    fn draft_head_environment_is_validated_not_ignored() {
+        let flags = ProductionFlags::default();
+        let check = |values: &[(&str, &str)]| {
+            flags.validate_draft_head_environment(|name| {
+                values
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            })
+        };
+        assert!(check(&[]).is_ok());
+        assert!(check(&[("MTPLX_RS_DRAFT_LM_HEAD_BITS", "8")]).is_ok());
+        assert!(check(&[("MTPLX_RS_DRAFT_LM_HEAD_BITS", "4")]).is_ok());
+        assert!(check(&[("MTPLX_RS_DRAFT_LM_HEAD_GROUP_SIZE", "64")]).is_ok());
+        assert!(check(&[("MTPLX_RS_DRAFT_LM_HEAD_MODE", "affine")]).is_ok());
+        assert!(check(&[("MTPLX_FRSPEC_VOCAB", "builtin:qwen38-code-64k")]).is_ok());
+        assert!(check(&[("MTPLX_FRSPEC_N", "65536")]).is_ok());
+        assert!(check(&[("MTPLX_FRSPEC_PACK_BITS", "4")]).is_ok());
+        for bad in [
+            ("MTPLX_RS_DRAFT_LM_HEAD_BITS", "6"),
+            ("MTPLX_RS_DRAFT_LM_HEAD_GROUP_SIZE", "32"),
+            ("MTPLX_RS_DRAFT_LM_HEAD_MODE", "symmetric"),
+            ("MTPLX_FRSPEC_VOCAB", "custom"),
+            ("MTPLX_FRSPEC_N", "32768"),
+            ("MTPLX_FRSPEC_PACK_BITS", "3"),
+            ("MTPLX_FRSPEC_LEGACY", "1"),
+        ] {
+            assert!(check(&[bad]).is_err(), "{bad:?}");
+        }
     }
 }

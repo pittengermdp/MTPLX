@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_void};
 use std::ptr;
+use std::time::Duration;
 
 use mlx_rs::transforms::eval;
 use mlx_rs::{Array, Stream};
@@ -18,6 +19,24 @@ pub struct Sealed {
     inputs: usize,
     outputs: usize,
     backend: Backend,
+    clobbers: bool,
+}
+
+/// The native executor's counters and timings for its last completed run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunStats {
+    pub launches: u64,
+    pub command_buffers: u64,
+    pub encode_ns: u64,
+    pub gpu_ns: u64,
+    pub wall_ns: u64,
+    pub prepare_ns: u64,
+    pub cpu_ns: u64,
+    pub wait_ns: u64,
+    pub binds: u64,
+    pub binds_skipped: u64,
+    pub passes: u64,
+    pub barriers: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,6 +53,18 @@ fn native_requested() -> bool {
         std::env::var("MTPLX_RS_NATIVE_REPLAY").ok().as_deref(),
         Some(value)
             if !matches!(
+                value.trim().to_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+    )
+}
+
+/// Whether `MTPLX_RS_NATIVE_REPLAY` was explicitly set to a false value.
+fn native_disabled() -> bool {
+    matches!(
+        std::env::var("MTPLX_RS_NATIVE_REPLAY").ok().as_deref(),
+        Some(value)
+            if matches!(
                 value.trim().to_lowercase().as_str(),
                 "0" | "false" | "no" | "off"
             )
@@ -245,6 +276,14 @@ impl Program {
     ///
     /// Fails when the constants cannot be allocated.
     pub fn seal(&self, pins: &Pins) -> Result<Sealed, ReplayError> {
+        self.seal_with(pins, false)
+    }
+
+    /// [`Program::seal`], preferring the native executor when `prefer_native`
+    /// is set (unless `MTPLX_RS_NATIVE_REPLAY` explicitly disables it). A
+    /// program that writes its inputs always needs the native executor.
+    pub(crate) fn seal_with(&self, pins: &Pins, prefer_native: bool) -> Result<Sealed, ReplayError> {
+        let clobbers = self.clobbers_inputs();
         let name = CString::new(self.name.as_str())
             .map_err(|_| ReplayError::Engine("a name with a NUL".to_owned()))?;
         let buffers = self
@@ -283,7 +322,7 @@ impl Program {
             outputs: outputs.as_ptr(),
             outputs_len: outputs.len(),
         };
-        if native_requested() {
+        if native_requested() || (prefer_native && !native_disabled()) || clobbers {
             let mut native = ptr::null_mut();
             // SAFETY: every table outlives the call, which copies them; `native` is written on success.
             match check(unsafe { ffi::replay_native_seal(&raw const spec, &raw mut native) }) {
@@ -296,11 +335,17 @@ impl Program {
                         inputs: inputs.len(),
                         outputs: outputs.len(),
                         backend: Backend::Native,
+                        clobbers,
                     });
                 }
                 Err(error) => {
                     if traced() {
                         eprintln!("[native replay] seal refused: {error}");
+                    }
+                    if clobbers {
+                        // A donated-bank program updates its inputs; the
+                        // MLX-primitive backend cannot run it safely.
+                        return Err(error);
                     }
                 }
             }
@@ -313,6 +358,7 @@ impl Program {
             inputs: inputs.len(),
             outputs: outputs.len(),
             backend: Backend::Mlx,
+            clobbers,
         })
     }
 }
@@ -375,6 +421,177 @@ impl Sealed {
             // SAFETY: each is a new array the bridge handed over.
             .map(|ctx| unsafe { Array::from_ptr(mlx_sys::mlx_array { ctx }) })
             .collect())
+    }
+
+    /// Submit a native replay without waiting for the GPU.
+    ///
+    /// The inputs are evaluated first, as for [`Sealed::apply`]; the returned
+    /// outputs are only available from [`Sealed::collect`]. The native
+    /// executor has one flight at a time.
+    ///
+    /// # Errors
+    ///
+    /// Fails for the MLX-primitive backend, a wrong input count, or a refusal
+    /// from the executor's legality check (nothing was touched).
+    pub fn submit(&self, inputs: &[&Array], stream: impl AsRef<Stream>) -> Result<(), ReplayError> {
+        if self.backend != Backend::Native {
+            return Err(ReplayError::Engine(
+                "submit needs the native executor (MTPLX_RS_NATIVE_REPLAY)".to_owned(),
+            ));
+        }
+        if inputs.len() != self.inputs {
+            return Err(ReplayError::Engine(format!(
+                "{} inputs for a program of {}",
+                inputs.len(),
+                self.inputs
+            )));
+        }
+        eval(inputs.iter().copied())?;
+        let contexts: Vec<_> = inputs.iter().map(|input| context(input)).collect();
+        let result = unsafe {
+            ffi::replay_native_submit(
+                self.raw,
+                contexts.as_ptr(),
+                contexts.len(),
+                stream.as_ref().as_ptr().ctx.cast_const(),
+            )
+        };
+        check(result)
+    }
+
+    /// Collect a submitted native replay, waiting at most `timeout`.
+    ///
+    /// `Ok(None)` means the replay is still in flight; call again or
+    /// [`Sealed::give_up`].
+    ///
+    /// # Errors
+    ///
+    /// Fails for the MLX-primitive backend, no flight, or a failed command
+    /// buffer.
+    pub fn collect(&self, timeout: Duration) -> Result<Option<Vec<Array>>, ReplayError> {
+        if self.backend != Backend::Native {
+            return Err(ReplayError::Engine(
+                "collect needs the native executor (MTPLX_RS_NATIVE_REPLAY)".to_owned(),
+            ));
+        }
+        let mut made = vec![ptr::null_mut(); self.outputs];
+        let mut status = 0i32;
+        let result = unsafe {
+            ffi::replay_native_collect(
+                self.raw,
+                made.as_mut_ptr(),
+                made.len(),
+                timeout.as_nanos().min(u64::MAX as u128) as u64,
+                &raw mut status,
+            )
+        };
+        check(result)?;
+        if status == 1 {
+            return Ok(None);
+        }
+        if status != 0 {
+            return Err(ReplayError::Engine("native replay: no flight".to_owned()));
+        }
+        Ok(Some(
+            made.into_iter()
+                // SAFETY: each is a new array the bridge handed over.
+                .map(|ctx| unsafe { Array::from_ptr(mlx_sys::mlx_array { ctx }) })
+                .collect(),
+        ))
+    }
+
+    /// Abandon a native replay that `collect` could not finish in time.
+    pub fn give_up(&self) {
+        if self.backend == Backend::Native {
+            // SAFETY: a live native program handle; the engine refuses runs
+            // until the abandoned command buffer has left the GPU.
+            unsafe { ffi::replay_native_give_up(self.raw) };
+        }
+    }
+
+    /// Whether a native replay of this program is in flight.
+    #[must_use]
+    pub fn in_flight(&self) -> bool {
+        self.backend == Backend::Native
+            // SAFETY: a live native program handle.
+            && unsafe { ffi::replay_native_in_flight(self.raw) }
+    }
+
+    /// The native executor's counters and timings for its last completed run.
+    #[must_use]
+    pub fn last_stats(&self) -> RunStats {
+        if self.backend != Backend::Native {
+            return RunStats::default();
+        }
+        let mut raw = ffi::ReplayRunStats::default();
+        // SAFETY: a live native program handle and a writable struct.
+        unsafe { ffi::replay_native_last_stats(self.raw, &raw mut raw) };
+        RunStats {
+            launches: raw.launches,
+            command_buffers: raw.command_buffers,
+            encode_ns: raw.encode_ns,
+            gpu_ns: raw.gpu_ns,
+            wall_ns: raw.wall_ns,
+            prepare_ns: raw.prepare_ns,
+            cpu_ns: raw.cpu_ns,
+            wait_ns: raw.wait_ns,
+            binds: raw.binds,
+            binds_skipped: raw.binds_skipped,
+            passes: raw.passes,
+            barriers: raw.barriers,
+        }
+    }
+
+    /// A replay that writes its inputs may be refused by the legality check
+    /// before anything is touched; report such a refusal as `Ok(None)` so the
+    /// caller can still run the MLX path on untouched inputs. Errors after a
+    /// commit (`failed:...`) are errors: the inputs may have been written.
+    pub(crate) fn apply_or_refuse(
+        &self,
+        inputs: &[&Array],
+        stream: impl AsRef<Stream>,
+    ) -> Result<Option<Vec<Array>>, ReplayError> {
+        if self.backend != Backend::Native || !self.clobbers {
+            return self.apply(inputs, stream).map(Some);
+        }
+        if inputs.len() != self.inputs {
+            return Err(ReplayError::Engine(format!(
+                "{} inputs for a program of {}",
+                inputs.len(),
+                self.inputs
+            )));
+        }
+        // Pending MLX work has to produce the inputs before the executor reads
+        // them. This does not write the inputs themselves.
+        eval(inputs.iter().copied())?;
+        let contexts: Vec<_> = inputs.iter().map(|input| context(input)).collect();
+        let mut made = vec![ptr::null_mut(); self.outputs];
+        let result = unsafe {
+            ffi::replay_native_apply(
+                self.raw,
+                contexts.as_ptr(),
+                contexts.len(),
+                stream.as_ref().as_ptr().ctx.cast_const(),
+                made.as_mut_ptr(),
+                made.len(),
+            )
+        };
+        match check(result) {
+            Ok(()) => Ok(Some(
+                made.into_iter()
+                    // SAFETY: each is a new array the bridge handed over.
+                    .map(|ctx| unsafe { Array::from_ptr(mlx_sys::mlx_array { ctx }) })
+                    .collect(),
+            )),
+            Err(ReplayError::Engine(message)) if !message.contains("failed:") => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether the program writes into a declared input.
+    #[must_use]
+    pub fn clobbers_inputs(&self) -> bool {
+        self.clobbers
     }
 
     /// How often MLX has run the program.

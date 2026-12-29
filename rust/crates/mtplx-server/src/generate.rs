@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use mtplx_api::ApiError;
 use mtplx_api::chat::{Timings, Usage};
+use mtplx_api::constrained::ConstraintSpec;
 use mtplx_api::encode::Totals;
 use mtplx_engine::memory_plan::MemoryPlan;
 use mtplx_engine::{
@@ -42,6 +43,10 @@ pub struct Job {
     pub policy: Option<Box<dyn TokenPolicy>>,
     /// An image request's preprocessed images, in pad order (`None`: text).
     pub vision: Option<Arc<mtplx_vision::VisionInput>>,
+    /// The per-chunk prefill guard the memory admission built, if any.
+    pub prefill_guard: Option<mtplx_engine::admission::PrefillGuard>,
+    /// The prefill chunk width the admission settled on, if any.
+    pub prefill_chunk_tokens: Option<usize>,
 }
 
 /// A submitted generation's events. Dropping it, or [`Run::cancel`],
@@ -71,13 +76,30 @@ impl Run {
     }
 }
 
-/// Submit `job`; setting `cancel` stops it before the engine's next step,
-/// which then finishes it as cancelled.
+/// Submit `job` unconstrained; setting `cancel` stops it before the engine's
+/// next step, which then finishes it as cancelled.
 ///
 /// # Errors
 ///
 /// A 503 when the backend refuses it (the engine has stopped).
 pub fn submit_with(state: &AppState, job: Job, cancel: Arc<AtomicBool>) -> Result<Run, ApiError> {
+    submit_with_constraint(state, job, cancel, None)
+}
+
+/// Submit `job` with an optional `response_format` grammar. The chat route
+/// passes the validated [`ConstraintSpec`] its `ChatParams` parsed; the
+/// engine masks every step on the constrained one-token AR lane. Passing
+/// `None` behaves exactly like [`submit_with`].
+///
+/// # Errors
+///
+/// A 503 when the backend refuses it (the engine has stopped).
+pub fn submit_with_constraint(
+    state: &AppState,
+    job: Job,
+    cancel: Arc<AtomicBool>,
+    constraint: Option<ConstraintSpec>,
+) -> Result<Run, ApiError> {
     let (events, receiver) = mpsc::unbounded_channel();
     // The route drops its receiver when the client goes away, which the
     // engine sees here before its next step.
@@ -104,6 +126,9 @@ pub fn submit_with(state: &AppState, job: Job, cancel: Arc<AtomicBool>) -> Resul
             }),
             pressure_abort: Some(state.pressure.abort_flag()),
             vision: job.vision,
+            constraint,
+            prefill_guard: job.prefill_guard,
+            prefill_chunk_tokens: job.prefill_chunk_tokens,
         })
         .map_err(|error| ApiError::http(503, error.to_string()).with_kind("server_error"))?;
     Ok(Run { receiver, stop })

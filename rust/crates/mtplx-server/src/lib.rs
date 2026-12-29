@@ -9,8 +9,14 @@
 //! when its prompt continues one, and reports what the bank did in
 //! `mtplx_stats` as the Python server does.
 
+// The AIME persistence row is one large `json!` object; its macro expansion
+// needs more than the default recursion budget in debug and release builds.
+#![recursion_limit = "512"]
+
 pub mod admin;
 mod admission;
+mod agent_policy;
+pub mod aime;
 pub mod backend;
 mod banking;
 mod chat;
@@ -19,6 +25,7 @@ pub mod client_controls;
 mod completions;
 mod dashboard;
 mod decode;
+mod diagnostics;
 mod docs;
 mod failure;
 mod gate;
@@ -112,6 +119,9 @@ pub struct AppState {
     tool_prompt_mode: RwLock<String>,
     /// The memory-pressure guard's readings, actions and health.
     pressure: memory_guard::PressureState,
+    /// The AIME 2026 run registry, its persistence directory and the base
+    /// URL its runner calls (set by [`serve`] to the listener's address).
+    aime: aime::AimeManager,
 }
 
 impl AppState {
@@ -241,6 +251,7 @@ impl AppState {
                     .unwrap_or_else(|| "hybrid".to_owned()),
             ),
             pressure: memory_guard::PressureState::new(),
+            aime: aime::AimeManager::new(),
         }))
     }
 
@@ -360,6 +371,11 @@ impl AppState {
         Arc::clone(&self.admin.read().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// The AIME run registry.
+    pub(crate) fn aime(&self) -> &aime::AimeManager {
+        &self.aime
+    }
+
     /// The live settings as they stand.
     pub(crate) fn live_settings(&self) -> LiveSettings {
         self.settings
@@ -473,6 +489,27 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/mtplx/thermal/fan_mode", post(thermal::fan_mode))
         .route("/mtplx/thermal/fan_mode", post(thermal::fan_mode))
         .route("/v1/mtplx/cancel/{request_id}", post(info::cancel))
+        .route("/v1/mtplx/benchmarks/aime/start", post(aime::start))
+        .route("/v1/mtplx/benchmarks/aime/active", get(aime::active))
+        .route("/v1/mtplx/benchmarks/aime/history", get(aime::history))
+        .route("/v1/mtplx/benchmarks/aime/{run_id}", get(aime::snapshot))
+        .route(
+            "/v1/mtplx/benchmarks/aime/{run_id}/pause",
+            post(aime::pause),
+        )
+        .route(
+            "/v1/mtplx/benchmarks/aime/{run_id}/resume",
+            post(aime::resume),
+        )
+        .route("/v1/mtplx/benchmarks/aime/{run_id}/skip", post(aime::skip))
+        .route(
+            "/v1/mtplx/benchmarks/aime/{run_id}/cancel",
+            post(aime::cancel),
+        )
+        .route(
+            "/v1/mtplx/benchmarks/aime/{run_id}/stream",
+            get(aime::stream),
+        )
         .route(
             "/v1/mtplx/settings",
             get(info::settings_get).post(info::settings_post),
@@ -540,6 +577,19 @@ pub async fn serve(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), Error> {
     let fans = state.fans();
+    // The AIME runner calls this server's own `/v1/chat/completions`; record
+    // the listener's reachable loopback URL before requests can start runs.
+    if let Ok(address) = listener.local_addr() {
+        let host = match address.ip() {
+            std::net::IpAddr::V4(ip) if ip.is_unspecified() => "127.0.0.1".to_owned(),
+            std::net::IpAddr::V6(ip) if ip.is_unspecified() => "[::1]".to_owned(),
+            std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+            std::net::IpAddr::V4(ip) => ip.to_string(),
+        };
+        state
+            .aime()
+            .set_base_url(format!("http://{host}:{}", address.port()));
+    }
     // Python's lifespan: the thermal-pressure sampler and the Overdrive
     // governor start before the first request and stop after the last; the
     // governor gives back what it changed.
@@ -556,7 +606,7 @@ pub async fn serve(
     });
     let served = axum::serve(
         listener,
-        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        router(Arc::clone(&state)).into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown)
     .await;
@@ -572,6 +622,8 @@ pub async fn serve(
         fans.shutdown_smart();
     })
     .await;
+    // Stop any AIME run still streaming its own chat requests.
+    state.aime().shutdown();
     served?;
     Ok(())
 }

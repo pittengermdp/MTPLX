@@ -36,6 +36,38 @@ use crate::{kv_int8, qsa_dump, qsa_sparse, rot8};
 /// Rows the indexer's buffers grow by: `QSACache.step`.
 const QSA_STEP: i32 = 256;
 
+/// Python's V3 QSA index selector switch (`MTPLX_V3_QSA_INDEX`). Production
+/// enables it by default (`qwen4_exp.py:740-742`: unset or any value but the
+/// falsy ones); `stock.env` sets it to `0`, which selects the eager oracle's
+/// selector order.
+pub const V3_QSA_INDEX_ENV: &str = "MTPLX_V3_QSA_INDEX";
+
+/// Whether `raw` (the `MTPLX_V3_QSA_INDEX` value) enables Python's V3 QSA
+/// index selector. Unset, empty or any non-falsy value is on; `0`, `false`,
+/// `no` and `off` (case-insensitive, trimmed) turn it off.
+fn v3_qsa_index_from(raw: Option<&str>) -> bool {
+    !matches!(
+        raw.map(|value| value.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("0" | "false" | "no" | "off")
+    )
+}
+
+/// Whether Python's V3 QSA index selector is on in this process. Its default
+/// is on, matching production; the stock parity arm sets the variable to 0.
+#[must_use]
+pub fn v3_qsa_index_enabled() -> bool {
+    v3_qsa_index_from(std::env::var(V3_QSA_INDEX_ENV).ok().as_deref())
+}
+
+/// The order a token-list selection takes for a [`Want`]: the INT8 KV lane
+/// always sorts; the rows-gather lane sorts under Python's V3 selector
+/// (`mode="row_tokens"`), which production enables, and keeps the selector's
+/// argpartition order when V3 is off (the eager oracle).
+fn ascending_token_order(want: Want, v3_enabled: bool) -> bool {
+    want == Want::Tokens || v3_enabled
+}
+
 /// The indexer's per-request state: `QSACache` without the KV it wraps.
 ///
 /// The layer's [`crate::attention::KvCache`] holds both. The buffers are
@@ -410,9 +442,11 @@ pub enum Selection {
     /// attends over them.
     Blocks(Blocks, Tier),
     /// [`Selection::Mask`] as a token-list lane takes it: each row's token
-    /// list. The INT8 KV lane's blocks are ascending; the rows-gather
-    /// attention keeps the selector's block order, as Python's rows-gather
-    /// lane does.
+    /// list. The INT8 KV lane's blocks are ascending; under Python's
+    /// production V3 selector (`MTPLX_V3_QSA_INDEX` on, the default) the
+    /// rows-gather token lists are ascending block order too
+    /// (`qsa_index_select(mode="row_tokens")`), while the eager selector's
+    /// rows-gather keeps the argpartition order (`stock.env`, V3 off).
     Tokens(kv_int8::TokenLists),
     /// [`Selection::Rows`] as the INT8 KV lane takes it: each row's token
     /// list as a one-token decode at its position makes it (`None` where that
@@ -787,12 +821,17 @@ impl QsaIndexer {
             return Ok(Selection::Dense);
         }
         if matches!(sel.want, Want::Tokens | Want::TokensUnsorted) {
+            // Python's V3 selector (production default) serves
+            // `qsa_index_select(mode="row_tokens")`: selected blocks ascending,
+            // then the open tail. With V3 off, `_select_eager` keeps the
+            // selector's argpartition order for rows-gather (`TokensUnsorted`).
+            let ascending = ascending_token_order(sel.want, v3_qsa_index_enabled());
             return Ok(Selection::Tokens(self.tokens(
                 q,
                 start,
                 cache,
                 total,
-                sel.want == Want::Tokens,
+                ascending,
             )?));
         }
         if let Some((blocks, tier)) = self.sparse_blocks(q, start, cache, total)? {
@@ -1001,6 +1040,10 @@ impl QsaIndexer {
         let capacity = usize::try_from(rows).unwrap_or(0);
         let mut masks = Vec::with_capacity(capacity);
         let mut lists = Vec::with_capacity(capacity);
+        // Python's V3 selector (production default) serves each row's
+        // `row_tokens` list in ascending block order; with V3 off the eager
+        // chain keeps the selector's argpartition order.
+        let v3_order = v3_qsa_index_enabled();
         for row in 0..rows {
             let position = start + row;
             cache.write_raw(&k.index((.., row..row + 1)), position, vision)?;
@@ -1026,7 +1069,7 @@ impl QsaIndexer {
                         position,
                         cache,
                         position + 1,
-                        false,
+                        v3_order,
                     )?));
                 }
                 Want::Masks => masks.push(None),
@@ -1204,7 +1247,10 @@ impl QsaIndexer {
     /// `_select_eager`'s rows-gather token lists for prepared queries `q`
     /// over a context of `total` keys: [`QsaIndexer::mask`]'s selection, each
     /// row's selected blocks' keys, ascending when `ascending` and in the
-    /// selector's order otherwise, then its open tail ([`kv_int8::token_lists`]).
+    /// selector's order otherwise, then its open tail
+    /// ([`kv_int8::token_lists`]). Ascending block order is exactly Python's
+    /// V3 `mode="row_tokens"` epilogue: valid blocks ascending, invalid slots
+    /// after them as token 0/false, then the open tail.
     fn tokens(
         &self,
         q: &Array,
@@ -1472,8 +1518,12 @@ pub(crate) mod tests {
     };
     use mtplx_mlx::mlx_rs::{Array, Dtype, random};
     use mtplx_mlx::{QuantizedLinear, RowStable};
+    use serde::Deserialize;
+    use sha2::{Digest, Sha256};
 
-    use super::{QsaCache, QsaIndexer, Sel, Selection, Tier, Want};
+    use super::{
+        QsaCache, QsaIndexer, Sel, Selection, Tier, Want, ascending_token_order, v3_qsa_index_from,
+    };
     use crate::attention::Rope;
     use crate::{Error, Result, rot8};
 
@@ -2912,6 +2962,173 @@ pub(crate) mod tests {
                     );
                 }
             }
+        }
+        Ok(())
+    }
+
+    #[derive(Deserialize)]
+    struct V3Fixture {
+        cases: Vec<V3Case>,
+    }
+
+    #[derive(Deserialize)]
+    struct V3Case {
+        name: String,
+        start: i32,
+        rows: i32,
+        blocks: i32,
+        topk: i32,
+        ratio: i32,
+        row: i32,
+        block_ids: Vec<i32>,
+        block_valid: Vec<bool>,
+        valid_blocks: usize,
+        token_count: usize,
+        token_sha256: String,
+        dense_mask_sha256: String,
+        dense_mask_true_count: usize,
+        oracle_exact_set: bool,
+        oracle_min_jaccard: f64,
+    }
+
+    #[test]
+    fn v3_switch_and_token_order_match_python_defaults() {
+        // Python's `_v3_flag_enabled(..., "1")`: unset/empty/non-falsy on.
+        assert!(v3_qsa_index_from(None));
+        assert!(v3_qsa_index_from(Some("")));
+        assert!(v3_qsa_index_from(Some("1")));
+        assert!(v3_qsa_index_from(Some("AUTO")));
+        for off in ["0", "false", "no", "off", " OFF "] {
+            assert!(!v3_qsa_index_from(Some(off)), "{off}");
+        }
+        // INT8 token lists are always ascending; rows-gather is ascending
+        // under the V3 selector and keeps argpartition order with V3 off.
+        assert!(ascending_token_order(Want::Tokens, false));
+        assert!(ascending_token_order(Want::Tokens, true));
+        assert!(ascending_token_order(Want::TokensUnsorted, true));
+        assert!(!ascending_token_order(Want::TokensUnsorted, false));
+    }
+
+    /// The V3 selector's block sets equal the FP32 oracle's (its parity
+    /// contract); its `row_tokens` and `dense_mask` epilogues are ascending
+    /// block order. Rust's eager selection supplies the same set, and the
+    /// ascending token lists / mask construction reproduce the recorded V3
+    /// outputs byte for byte. Fixture: `rust/tools/parity/qsa-v3-ref.json`.
+    #[test]
+    fn v3_row_tokens_and_dense_mask_match_python_fixture() -> Result<()> {
+        let fixture: V3Fixture =
+            serde_json::from_str(include_str!("../../../tools/parity/qsa-v3-ref.json"))
+                .expect("the V3 fixture parses");
+        assert!(!fixture.cases.is_empty());
+        for case in fixture.cases {
+            assert!(
+                case.oracle_exact_set && (case.oracle_min_jaccard - 1.0).abs() < 1e-12,
+                "{}: V3 block set differs from the oracle",
+                case.name
+            );
+            let total = case.start + case.rows;
+            let qpos = case.start + case.row;
+            // The blocks complete before this row, capped at the logical
+            // blocks: `nb_q` in the eager chain and `valid_blocks` in the V3
+            // epilogues.
+            let nb_q = ((qpos + 1) / case.ratio).min(case.blocks);
+            let expected_valid =
+                usize::try_from(nb_q.min(case.blocks).min(case.topk)).expect("blocks");
+            assert_eq!(case.valid_blocks, expected_valid, "{}", case.name);
+            assert_eq!(case.block_ids.len(), case.topk as usize, "{}", case.name);
+            assert_eq!(case.block_valid.len(), case.topk as usize, "{}", case.name);
+            // V3 outputs valid block ids ascending first, then invalid slots
+            // holding block 0 / valid false.
+            let mut last = -1_i32;
+            let mut saw_invalid = false;
+            for (&id, &ok) in case.block_ids.iter().zip(&case.block_valid) {
+                if ok {
+                    assert!(!saw_invalid, "{}: valid after invalid", case.name);
+                    assert!(id > last, "{}: valid ids not ascending", case.name);
+                    last = id;
+                } else {
+                    saw_invalid = true;
+                    assert_eq!(id, 0, "{}: invalid slot id", case.name);
+                }
+            }
+            // Rust's ascending token list from the V3 selection: valid block
+            // ids first, then filler invalid ids >= nb_q (as eager_top hands
+            // them), so the ascending rule puts every valid block first.
+            let valid_count = case.valid_blocks;
+            let mut top_ids = case.block_ids[..valid_count].to_vec();
+            let mut filler = i32::try_from(valid_count).expect("valid count");
+            while top_ids.len() < case.topk as usize {
+                top_ids.push(filler);
+                filler += 1;
+            }
+            assert!(
+                filler <= case.blocks,
+                "{}: cannot fill invalid top slots",
+                case.name
+            );
+            let top = Array::from_slice(&top_ids, &[1, case.topk]);
+            let valid_mask: Vec<bool> = (0..case.blocks).map(|b| b < nb_q).collect();
+            let valid = Array::from_slice(&valid_mask, &[1, case.blocks]);
+            let qpos_arr = Array::from_slice(&[qpos], &[1, 1]);
+            let nb_q_arr = Array::from_slice(&[nb_q], &[1, 1]);
+            let lists = crate::kv_int8::token_lists(
+                &top,
+                &valid,
+                &qpos_arr,
+                &nb_q_arr,
+                case.ratio,
+                true,
+            )?;
+            let idx = lists.idx.as_dtype(Dtype::Int32)?;
+            let ok = lists.ok.as_dtype(Dtype::Int32)?;
+            assert_eq!(idx.shape(), [1, case.token_count as i32], "{}", case.name);
+            let idx_host = idx.as_slice::<i32>();
+            let ok_host = ok.as_slice::<i32>();
+            let mut hasher = Sha256::new();
+            for token in idx_host {
+                hasher.update(token.to_le_bytes());
+            }
+            for flag in ok_host {
+                hasher.update(flag.to_le_bytes());
+            }
+            assert_eq!(
+                format!("{:x}", hasher.finalize()),
+                case.token_sha256,
+                "{}: row_tokens",
+                case.name
+            );
+            // V3's dense-mask epilogue: open tail (the `nb_q` complete blocks
+            // up to this row, times ratio, through the causal edge), then
+            // each selected block's tokens.
+            let mut mask = vec![0_u8; usize::try_from(total).expect("total")];
+            let tail_start = nb_q * case.ratio;
+            for (t, value) in mask.iter_mut().enumerate() {
+                let t = i32::try_from(t).expect("position");
+                if t >= tail_start && t <= qpos {
+                    *value = 1;
+                }
+            }
+            for (id, ok) in case.block_ids.iter().zip(&case.block_valid) {
+                if !*ok {
+                    continue;
+                }
+                for within in 0..case.ratio {
+                    let token = id * case.ratio + within;
+                    if token < total && token <= qpos {
+                        mask[usize::try_from(token).expect("token")] = 1;
+                    }
+                }
+            }
+            let true_count = mask.iter().filter(|&&value| value != 0).count();
+            assert_eq!(true_count, case.dense_mask_true_count, "{}", case.name);
+            let mut hasher = Sha256::new();
+            hasher.update(&mask);
+            assert_eq!(
+                format!("{:x}", hasher.finalize()),
+                case.dense_mask_sha256,
+                "{}: dense_mask",
+                case.name
+            );
         }
         Ok(())
     }

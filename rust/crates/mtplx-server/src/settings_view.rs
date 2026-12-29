@@ -362,6 +362,32 @@ fn put(out: &mut Map<String, Value>, key: &str, value: Value) {
     out.insert(key.to_owned(), value);
 }
 
+/// Python's settings `block_draft_width` and `block_draft_candidates`, from
+/// the engine's width policy and the last block request's verify widths.
+///
+/// The last block request's dominant width wins once one has run (Python's
+/// `_last_block_draft_active_width` cache); before that a single-candidate
+/// policy reports its one width and the configured width is the fallback. The
+/// candidates come from the status when the engine published its policy, and
+/// otherwise from the old adaptive-cap/fixed-width derivation for statuses
+/// written before the policy field existed.
+fn block_draft_fields(status: &EngineStatus) -> (Option<usize>, Vec<usize>) {
+    let candidates = if !status.block_draft_candidates.is_empty() {
+        status.block_draft_candidates.clone()
+    } else {
+        match status.block_width {
+            Some(width) if status.adaptive_block_width && width > 4 => vec![4, width],
+            Some(width) => vec![width],
+            None => Vec::new(),
+        }
+    };
+    let width = status
+        .active_block_width
+        .or_else(|| (candidates.len() == 1).then_some(candidates[0]))
+        .or(status.block_width);
+    (width, candidates)
+}
+
 /// The current settings from `reasoning` to `model_controls`: the model,
 /// its template and its draft control.
 fn put_model(out: &mut Map<String, Value>, state: &AppState) {
@@ -413,13 +439,9 @@ fn put_model(out: &mut Map<String, Value>, state: &AppState) {
     } else {
         put(out, "draft_control", controls["draft_control"].clone());
     }
-    if let Some(width) = status.block_width {
+    if status.block_width.is_some() {
+        let (width, candidates) = block_draft_fields(&status);
         put(out, "block_draft_width", json!(width));
-        let candidates: Vec<usize> = match status.block_width {
-            Some(width) if status.adaptive_block_width && width > 4 => vec![4, width],
-            Some(width) => vec![width],
-            None => Vec::new(),
-        };
         put(out, "block_draft_candidates", json!(candidates));
     }
     put(out, "backend_id", json!("native_mtp"));
@@ -628,9 +650,12 @@ pub(crate) fn body(state: &AppState) -> Map<String, Value> {
 mod tests {
     use std::path::Path;
 
+    use mtplx_engine::EngineStatus;
+    use serde_json::json;
+
     use super::{
-        PYTHON_TOKENIZER_WRAPPER_REPR, catalog_display, gibibytes, template_hash,
-        tool_policy_version,
+        PYTHON_TOKENIZER_WRAPPER_REPR, block_draft_fields, catalog_display, gibibytes,
+        template_hash, tool_policy_version,
     };
 
     #[test]
@@ -697,5 +722,37 @@ mod tests {
             template_hash(PYTHON_TOKENIZER_WRAPPER_REPR.as_bytes()),
             "cc5863be073b0194"
         );
+    }
+
+    /// Settings report production's candidate pair `[4, 8]` and the last
+    /// block request's dominant width, while an explicit fixed width or the
+    /// context-capped flag keeps their existing report shape.
+    #[test]
+    fn block_draft_settings_report_the_width_policy_and_last_width() {
+        let status = |extra: serde_json::Value| -> EngineStatus {
+            let mut body = json!({"state": "ready", "pack": "/packs/q"});
+            body.as_object_mut()
+                .expect("object")
+                .extend(extra.as_object().expect("object").clone());
+            serde_json::from_value(body).expect("a status")
+        };
+        let production = status(json!({
+            "block_width": 8,
+            "block_draft_candidates": [4, 8],
+            "active_block_width": 8,
+            "last_verify_width_counts": {"8": 2},
+        }));
+        assert_eq!(block_draft_fields(&production), (Some(8), vec![4, 8]));
+        let sampled = status(json!({
+            "block_width": 8,
+            "block_draft_candidates": [4, 8],
+            "active_block_width": 4,
+            "last_verify_width_counts": {"4": 9, "8": 1},
+        }));
+        assert_eq!(block_draft_fields(&sampled), (Some(4), vec![4, 8]));
+        let fixed = status(json!({"block_width": 8}));
+        assert_eq!(block_draft_fields(&fixed), (Some(8), vec![8]));
+        let capped = status(json!({"block_width": 8, "adaptive_block_width": true}));
+        assert_eq!(block_draft_fields(&capped), (Some(8), vec![4, 8]));
     }
 }

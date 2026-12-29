@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use mtplx_api::ApiError;
 use mtplx_engine::memory_plan::MemoryPlan;
+use mtplx_engine::admission::{ADMISSION_ABORT_PREFIX, PREFILL_SYSTEM_ABORT_PREFIX};
 use mtplx_engine::{BankAnswer, BankCommand, BankTrimReason, PRESSURE_ABORT_SENTINEL};
 use serde_json::{Map, Value, json};
 
@@ -70,6 +71,20 @@ pub(crate) fn engine_failure(state: &AppState, message: impl Into<String>) -> Ap
     if message == PRESSURE_ABORT_SENTINEL {
         return pressure_abort(state);
     }
+    if let Some(rest) = message.strip_prefix(PREFILL_SYSTEM_ABORT_PREFIX)
+        && let Ok(receipt) = serde_json::from_str::<Value>(rest)
+    {
+        // The per-chunk guard stopped a prefill before its next chunk. Record
+        // the tripped receipt (the guard ran on the engine thread, which has
+        // no server pressure state) and answer the structured 507.
+        state.pressure.record_event(receipt.clone());
+        return crate::admission::prefill_system_abort_error(&receipt);
+    }
+    if let Some(rest) = message.strip_prefix(ADMISSION_ABORT_PREFIX)
+        && let Ok(receipt) = serde_json::from_str::<Value>(rest)
+    {
+        return admission_abort(state, &receipt);
+    }
     if !is_allocation_failure(&message) {
         return ApiError::server(message).with_kind("server_error");
     }
@@ -78,6 +93,41 @@ pub(crate) fn engine_failure(state: &AppState, message: impl Into<String>) -> Ap
     } else {
         allocation_failure(state, &message)
     }
+}
+
+/// A queued or postcommit memory-line abort: the engine's `queued_abort` or
+/// `postcommit_abort` crossed the engine limit or the Mac's abort floor and
+/// stopped the request before its next step. Answer the structured 507 with
+/// the abort receipt in `error.detail.memory`.
+fn admission_abort(state: &AppState, receipt: &Value) -> ApiError {
+    state.pressure.record_event(receipt.clone());
+    let reason = receipt
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or("engine_limit");
+    let stage = receipt
+        .get("stage")
+        .and_then(Value::as_str)
+        .unwrap_or("request");
+    let _ = shed_after_allocation_failure(state);
+    let engine = state.backend().status();
+    let detail = if reason == "system_abort_floor" {
+        format!(
+            "the Mac ran out of memory it can hand out while this request was {stage}; stopped              before its next step"
+        )
+    } else {
+        format!(
+            "the engine crossed its memory limit while this request was {stage}; stopped before              its next step"
+        )
+    };
+    let message = allocation_message(&detail, engine.memory_plan.as_ref(), state.allow_swap());
+    let mut detail_map = Map::new();
+    detail_map.insert("message".to_owned(), json!(message));
+    detail_map.insert("code".to_owned(), json!(MEMORY_REFUSAL_CODE));
+    detail_map.insert("memory".to_owned(), receipt.clone());
+    ApiError::http(507, message)
+        .with_code(MEMORY_REFUSAL_CODE)
+        .with_detail(detail_map)
 }
 
 /// Python's `_critical_prefill_pressure_exception`: a prefill stopped by the
@@ -694,5 +744,54 @@ mod tests {
             "the Mac ran out of free memory during prefill (other apps hold the rest); \
              aborted before the desktop started to swap"
         ));
+    }
+
+    #[test]
+    fn the_engine_guard_and_abort_sentinels_answer_structured_507s() {
+        let Some((state, _bank)) = shed_bank(0, 0, 1 << 30, |_| {}) else {
+            return;
+        };
+        let tripped = json!({
+            "action": "prefill_system_abort",
+            "reason": "engine_limit",
+            "chunk_reserve_bytes": 4_u64 << 30,
+            "engine_bytes": 94_u64 << 30,
+            "limit_bytes": 90_u64 << 30,
+            "allocator_pool_bytes": 0,
+        });
+        let message = format!(
+            "{}{}",
+            mtplx_engine::admission::PREFILL_SYSTEM_ABORT_PREFIX,
+            serde_json::to_string(&tripped).unwrap()
+        );
+        let error = engine_failure(&state, message);
+        assert_eq!(error.status, 507);
+        assert_eq!(error.code.as_deref(), Some("insufficient_memory"));
+        assert!(error.message.contains("past its 90.0 GiB limit"));
+        assert_eq!(
+            state.pressure.snapshot().events[0]["action"],
+            "prefill_system_abort"
+        );
+
+        let queued = json!({
+            "action": "queued_abort",
+            "reason": "engine_limit",
+            "stage": "queued",
+            "engine_bytes": 95_u64 << 30,
+            "limit_bytes": 90_u64 << 30,
+        });
+        let message = format!(
+            "{}{}",
+            mtplx_engine::admission::ADMISSION_ABORT_PREFIX,
+            serde_json::to_string(&queued).unwrap()
+        );
+        let error = engine_failure(&state, message);
+        assert_eq!(error.status, 507);
+        assert_eq!(error.code.as_deref(), Some("insufficient_memory"));
+        assert!(error.message.contains("while this request was queued"));
+        assert_eq!(
+            error.detail.as_ref().unwrap()["memory"]["action"],
+            "queued_abort"
+        );
     }
 }

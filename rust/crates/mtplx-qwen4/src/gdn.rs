@@ -14,6 +14,7 @@ use mtplx_mlx::{QuantizedLinear, gated_delta_g, scalar_like, silu};
 
 use crate::fused::Fused;
 use crate::gdn_step::{GdnStep, Inputs, Projected};
+use crate::gdn_step_fused::GdnStepFused;
 use crate::glue::{self, Projections};
 use crate::weights::Weights;
 use crate::{Error, Result};
@@ -245,6 +246,9 @@ pub struct GatedDeltaNet {
     conv_kernel: i32,
     /// The launch in place of everything between the projections.
     step: Option<GdnStep>,
+    /// Python's one-row decode step (`gdn_step_fused`), served before `step`
+    /// at S = 1 when the cache already holds a state.
+    step_fused: Option<GdnStepFused>,
 }
 
 impl GatedDeltaNet {
@@ -275,6 +279,7 @@ impl GatedDeltaNet {
             value_dim: text.linear_value_head_dim,
             conv_kernel: text.linear_conv_kernel_dim,
             step: None,
+            step_fused: None,
         }
         .with_step()
     }
@@ -287,6 +292,13 @@ impl GatedDeltaNet {
             &self.dt_bias,
             &self.norm_weight,
             self.eps,
+            self.recurrence_geometry().0,
+        )?;
+        self.step_fused = GdnStepFused::new(
+            &self.conv_weight,
+            &self.a_log,
+            &self.dt_bias,
+            &self.norm_weight,
             self.recurrence_geometry().0,
         )?;
         Ok(self)
@@ -307,6 +319,9 @@ impl GatedDeltaNet {
             .collect();
         if let Some(step) = &self.step {
             arrays.extend(step.arrays()?);
+        }
+        if let Some(step) = &self.step_fused {
+            arrays.extend(step.arrays());
         }
         Ok(arrays)
     }
@@ -342,6 +357,7 @@ impl GatedDeltaNet {
                 input.dtype(),
             )?,
         };
+        let had_state = cache.state.is_some();
         let state = match cache.state.take() {
             Some(state) => state,
             None => zeros::<f32>(&[batch, self.value_heads, self.value_dim, self.key_dim])?,
@@ -356,7 +372,10 @@ impl GatedDeltaNet {
             conv,
             state,
         };
-        let gated = match self.launch(&inputs) {
+        let gated = if let Some(stepped) = self.fused_decode(&inputs, had_state, cache)? {
+            stepped
+        } else {
+            match self.launch(&inputs) {
             Some((step, layout)) => {
                 let stepped = step.run(&inputs, layout)?;
                 cache.conv = Some(stepped.conv);
@@ -369,8 +388,31 @@ impl GatedDeltaNet {
                 rows,
                 self.value_heads * self.value_dim,
             ])?,
+            }
         };
         prefill_w4a8::project(&self.out_proj, &gated)
+    }
+
+    /// Python's one-row `gdn_step_fused` at S = 1, when the cache already held
+    /// so, with a state (the first prompt row of a cold forward is the chain's
+    /// row: `_fused_step_applies` refuses an absent state).
+    fn fused_decode(
+        &self,
+        inputs: &Inputs,
+        had_state: bool,
+        cache: &mut GdnCache,
+    ) -> Result<Option<Array>> {
+        if !had_state || cache.capture {
+            return Ok(None);
+        }
+        let Some(step) = self.step_fused.as_ref().filter(|step| step.takes(inputs)) else {
+            return Ok(None);
+        };
+        let stepped = step.run(inputs)?;
+        cache.conv = Some(stepped.conv);
+        cache.state = Some(stepped.state);
+        cache.captured = None;
+        Ok(Some(stepped.out))
     }
 
     /// The launch that serves `inputs` and the threadgroup it runs with, where the layer has one that gave its
@@ -1083,6 +1125,7 @@ mod tests {
             value_dim: 128,
             conv_kernel: 4,
             step: None,
+            step_fused: None,
         }
         .with_step()
     }
