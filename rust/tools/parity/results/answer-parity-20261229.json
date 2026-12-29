@@ -1,5 +1,5 @@
 {
- "recorded_at": "2026-12-29T13:25:37-0600",
+ "recorded_at": "2026-12-29T13:39:14-0600",
  "about": "Greedy production answer-parity probe: Python live-3.0-equivalent arms vs mtplx-rs turbo. Raw runs with health snapshots and logs stayed in /tmp; this record keeps the answers, envs and binaries.",
  "runs": [
   {
@@ -3718,6 +3718,375 @@
         "predicted_per_second": 80.93,
         "draft_n": 0,
         "draft_n_accepted": 0
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "run": "blockall-1336",
+   "timestamp_iso": "2026-12-29T13:36:52-0600",
+   "rust_binary": "/tmp/mtplx-rs-answer-parity-gdnin",
+   "rust_sha256": "c0df4b870e0d45283e5153dbd47e103816c686980ee17cf53d4014ef8668d141",
+   "prompts": {
+    "ocean": {
+     "sha256": "bbb33c07fff6f595f792bd22d7650336b1cdfdefbd2fa0c2a11af38d7c5b730b",
+     "chars": 35,
+     "max_tokens": 48
+    },
+    "arithmetic": {
+     "sha256": "b32a96f1c721b7d359f4842efdcd2c993c7da519ac89d27794a7ec0c62b051b4",
+     "chars": 45,
+     "max_tokens": 16
+    },
+    "autumn": {
+     "sha256": "75594f30f90f9ee9660d6ddd22ffb0e6749c10cc7aa4a42017a5f3b8d4a8d48b",
+     "chars": 58,
+     "max_tokens": 48
+    },
+    "long": {
+     "sha256": "c65aa58731e9155aa0ef8c501caea6361f761c3dc24bdfa3fa67f6e847424f1b",
+     "chars": 13499,
+     "max_tokens": 24
+    }
+   },
+   "arms": {
+    "rs_block_all_inproj_off": {
+     "server": "rust",
+     "generation_mode": "block-drafter",
+     "speculation": "auto",
+     "env_overrides": {
+      "MTPLX_RS_BLOCK_PREFILL_ALL": "1",
+      "MTPLX_FUSED_GDN_INPROJ": "0"
+     },
+     "ready_seconds": 3.59,
+     "results": {
+      "ocean": {
+       "name": null,
+       "status": 200,
+       "content": "The ocean breathes in slow, salt-heavy tides, swallowing the light of a thousand sunsets and holding them in its dark, patient deep.",
+       "finish_reason": "stop",
+       "usage": {
+        "prompt_tokens": 30,
+        "completion_tokens": 31,
+        "total_tokens": 61,
+        "prompt_tokens_details": {
+         "cached_tokens": 0
+        }
+       },
+       "elapsed_s": 0.658,
+       "timings": {
+        "prompt_n": 30,
+        "predicted_n": 31,
+        "prompt_ms": 90.212,
+        "predicted_ms": 564.191,
+        "prompt_per_second": 332.549,
+        "predicted_per_second": 54.946,
+        "draft_n": 119,
+        "draft_n_accepted": 14
+       }
+      },
+      "arithmetic": {
+       "name": null,
+       "status": 200,
+       "content": "391",
+       "finish_reason": "stop",
+       "usage": {
+        "prompt_tokens": 39,
+        "completion_tokens": 4,
+        "total_tokens": 43,
+        "prompt_tokens_details": {
+         "cached_tokens": 0
+        }
+       },
+       "elapsed_s": 0.126,
+       "timings": {
+        "prompt_n": 39,
+        "predicted_n": 4,
+        "prompt_ms": 87.311,
+        "predicted_ms": 37.328,
+        "prompt_per_second": 446.68,
+        "predicted_per_second": 107.158,
+        "draft_n": 7,
+        "draft_n_accepted": 3
+       }
+      },
+      "autumn": {
+       "name": null,
+       "status": 200,
+       "content": "As days shorten and temperatures drop in autumn, chlorophyll production in leaves slows and stops, revealing the underlying yellow and orange carotenoid pigments while also allowing red anthocyanins to form from trapped sugars, creating the vibrant fall",
+       "finish_reason": "length",
+       "usage": {
+        "prompt_tokens": 35,
+        "completion_tokens": 48,
+        "total_tokens": 83,
+        "prompt_tokens_details": {
+         "cached_tokens": 0
+        }
+       },
+       "elapsed_s": 1.137,
+       "timings": {
+        "prompt_n": 35,
+        "predicted_n": 48,
+        "prompt_ms": 89.397,
+        "predicted_ms": 1045.517,
+        "prompt_per_second": 391.514,
+        "predicted_per_second": 45.91,
+        "draft_n": 165,
+        "draft_n_accepted": 22
+       }
+      },
+      "long": {
+       "name": null,
+       "status": 200,
+       "content": "The repetition of \"The ocean is deep and old\" creates a hypnotic, rhythmic effect\u2014like waves crashing endlessly",
+       "finish_reason": "length",
+       "usage": {
+        "prompt_tokens": 3523,
+        "completion_tokens": 24,
+        "total_tokens": 3547,
+        "prompt_tokens_details": {
+         "cached_tokens": 0
+        }
+       },
+       "elapsed_s": 1.77,
+       "timings": {
+        "prompt_n": 3523,
+        "predicted_n": 24,
+        "prompt_ms": 1358.497,
+        "predicted_ms": 406.846,
+        "prompt_per_second": 2593.308,
+        "predicted_per_second": 58.99,
+        "draft_n": 49,
+        "draft_n_accepted": 14
+       }
+      }
+     }
+    },
+    "rs_block_all": {
+     "server": "rust",
+     "generation_mode": "block-drafter",
+     "speculation": "auto",
+     "env_overrides": {
+      "MTPLX_RS_BLOCK_PREFILL_ALL": "1"
+     },
+     "ready_seconds": 2.55,
+     "results": {
+      "ocean": {
+       "name": null,
+       "status": 200,
+       "content": "The ocean stretches beyond the farthest reach of the eye, its surface shifting between molten gold at dusk and hammered silver under moonlight, concealing depths so vast and strange that we have mapped less of our own seafloor than the",
+       "finish_reason": "length",
+       "usage": {
+        "prompt_tokens": 30,
+        "completion_tokens": 48,
+        "total_tokens": 78,
+        "prompt_tokens_details": {
+         "cached_tokens": 0
+        }
+       },
+       "elapsed_s": 0.712,
+       "timings": {
+        "prompt_n": 30,
+        "predicted_n": 48,
+        "prompt_ms": 53.377,
+        "predicted_ms": 657.263,
+        "prompt_per_second": 562.04,
+        "predicted_per_second": 73.03,
+        "draft_n": 172,
+        "draft_n_accepted": 22
+       }
+      },
+      "arithmetic": {
+       "name": null,
+       "status": 200,
+       "content": "391",
+       "finish_reason": "stop",
+       "usage": {
+        "prompt_tokens": 39,
+        "completion_tokens": 4,
+        "total_tokens": 43,
+        "prompt_tokens_details": {
+         "cached_tokens": 0
+        }
+       },
+       "elapsed_s": 0.531,
+       "timings": {
+        "prompt_n": 39,
+        "predicted_n": 4,
+        "prompt_ms": 505.153,
+        "predicted_ms": 23.974,
+        "prompt_per_second": 77.204,
+        "predicted_per_second": 166.847,
+        "draft_n": 7,
+        "draft_n_accepted": 3
+       }
+      },
+      "autumn": {
+       "name": null,
+       "status": 200,
+       "content": "As days shorten and temperatures drop in autumn, chlorophyll production in leaves slows and stops, revealing the underlying yellow and orange carotenoid pigments while also allowing red anthocyanins to form from trapped sugars.",
+       "finish_reason": "stop",
+       "usage": {
+        "prompt_tokens": 35,
+        "completion_tokens": 45,
+        "total_tokens": 80,
+        "prompt_tokens_details": {
+         "cached_tokens": 0
+        }
+       },
+       "elapsed_s": 2.304,
+       "timings": {
+        "prompt_n": 35,
+        "predicted_n": 45,
+        "prompt_ms": 59.06,
+        "predicted_ms": 2243.73,
+        "prompt_per_second": 592.617,
+        "predicted_per_second": 20.056,
+        "draft_n": 151,
+        "draft_n_accepted": 23
+       }
+      },
+      "long": {
+       "name": null,
+       "status": 200,
+       "content": "The repetition of \"The ocean is deep and old\" creates a hypnotic, meditative effect\u2014like waves crashing endlessly",
+       "finish_reason": "length",
+       "usage": {
+        "prompt_tokens": 3523,
+        "completion_tokens": 24,
+        "total_tokens": 3547,
+        "prompt_tokens_details": {
+         "cached_tokens": 0
+        }
+       },
+       "elapsed_s": 1.66,
+       "timings": {
+        "prompt_n": 3523,
+        "predicted_n": 24,
+        "prompt_ms": 940.108,
+        "predicted_ms": 715.27,
+        "prompt_per_second": 3747.442,
+        "predicted_per_second": 33.554,
+        "draft_n": 43,
+        "draft_n_accepted": 15
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "run": "pyinproj-1337",
+   "timestamp_iso": "2026-12-29T13:37:51-0600",
+   "rust_binary": "/Users/pittengermdp/.cargo-target-beat/release/mtplx-rs",
+   "rust_sha256": "6a4f07e88212d918487c922defb7fde62a38cdd2ad1bdd65a78082335833a81f",
+   "prompts": {
+    "ocean": {
+     "sha256": "bbb33c07fff6f595f792bd22d7650336b1cdfdefbd2fa0c2a11af38d7c5b730b",
+     "chars": 35,
+     "max_tokens": 48
+    },
+    "arithmetic": {
+     "sha256": "b32a96f1c721b7d359f4842efdcd2c993c7da519ac89d27794a7ec0c62b051b4",
+     "chars": 45,
+     "max_tokens": 16
+    },
+    "autumn": {
+     "sha256": "75594f30f90f9ee9660d6ddd22ffb0e6749c10cc7aa4a42017a5f3b8d4a8d48b",
+     "chars": 58,
+     "max_tokens": 48
+    },
+    "long": {
+     "sha256": "c65aa58731e9155aa0ef8c501caea6361f761c3dc24bdfa3fa67f6e847424f1b",
+     "chars": 13499,
+     "max_tokens": 24
+    }
+   },
+   "arms": {
+    "py_block_inproj_off": {
+     "server": "python",
+     "generation_mode": "mtp",
+     "speculation": "auto",
+     "env_overrides": {
+      "MTPLX_FUSED_GDN_INPROJ": "0"
+     },
+     "ready_seconds": 26.51,
+     "results": {
+      "ocean": {
+       "name": null,
+       "status": 200,
+       "content": "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than any word we've invented to describe it.",
+       "finish_reason": "stop",
+       "usage": {
+        "prompt_tokens": 30,
+        "completion_tokens": 28,
+        "total_tokens": 58,
+        "prompt_tokens_details": {
+         "cached_tokens": 0
+        }
+       },
+       "elapsed_s": 0.728,
+       "timings": {
+        "prompt_n": 30,
+        "predicted_n": 28,
+        "prompt_ms": 74.529,
+        "predicted_ms": 549.433,
+        "prompt_per_second": 402.528,
+        "predicted_per_second": 50.962,
+        "draft_n": 119,
+        "draft_n_accepted": 12
+       }
+      },
+      "autumn": {
+       "name": null,
+       "status": 200,
+       "content": "As days shorten and temperatures drop in autumn, chlorophyll production in leaves slows and stops, revealing the underlying yellow and orange carotenoid pigments while also allowing red anthocyanins to form from trapped sugars.",
+       "finish_reason": "stop",
+       "usage": {
+        "prompt_tokens": 35,
+        "completion_tokens": 45,
+        "total_tokens": 80,
+        "prompt_tokens_details": {
+         "cached_tokens": 0
+        }
+       },
+       "elapsed_s": 0.996,
+       "timings": {
+        "prompt_n": 35,
+        "predicted_n": 45,
+        "prompt_ms": 81.415,
+        "predicted_ms": 793.009,
+        "prompt_per_second": 429.896,
+        "predicted_per_second": 56.746,
+        "draft_n": 154,
+        "draft_n_accepted": 24
+       }
+      },
+      "long": {
+       "name": null,
+       "status": 200,
+       "content": "The repetition of \"The ocean is deep and old\" reads like a mantra, a tide coming in and receding,",
+       "finish_reason": "length",
+       "usage": {
+        "prompt_tokens": 3523,
+        "completion_tokens": 24,
+        "total_tokens": 3547,
+        "prompt_tokens_details": {
+         "cached_tokens": 0
+        }
+       },
+       "elapsed_s": 1.567,
+       "timings": {
+        "prompt_n": 3523,
+        "predicted_n": 24,
+        "prompt_ms": 949.127,
+        "predicted_ms": 492.645,
+        "prompt_per_second": 3711.832,
+        "predicted_per_second": 48.717,
+        "draft_n": 70,
+        "draft_n_accepted": 13
        }
       }
      }

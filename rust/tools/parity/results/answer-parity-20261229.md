@@ -232,6 +232,25 @@ opt-in/default off. `gdnin2` (13:36) confirms the reverted binary reproduces
 autumn 45. This negative result also means Rust's joined in-proj qmm does not
 reproduce Python's fused `_projection` numerics at these widths.
 
+Follow-up arms (13:36–13:38) isolate the geometry interaction:
+
+- `rs_block_all_inproj_off` (`MTPLX_RS_BLOCK_PREFILL_ALL=1`,
+  `MTPLX_FUSED_GDN_INPROJ=0`, `gdnin`): ocean 31, autumn 48, long rhythmic —
+  identical to the old `1219` `rs_block_all`; whole-prompt alone still breaks
+  both short cases.
+- `rs_block_all` (whole prompt, lane on, `gdnin`): ocean 48
+  ("…farthest reach of the eye…"), autumn **45 = production baseline**, long
+  "…meditative effect…". With the lane on, autumn matches production only
+  under whole-prompt geometry; ocean matches under neither geometry.
+- `py_block_inproj_off` (Python block, `MTPLX_FUSED_GDN_INPROJ=0`): ocean 28
+  ("…before any word we've invented to describe it."), autumn 45 unchanged,
+  long "…reads like a mantra, a tide coming in and receding". Python's block
+  prefill therefore **does** use the fused in-proj; the negative result is that
+  Rust's joined path does not reproduce Python's fused `_projection` numerics,
+  not that Python ignores the lane. The row-count/split interaction (autumn
+  fixed only at whole-prompt + lane-on, ocean at neither) calls for a same-M
+  single-layer Python-vs-Rust fixture of the fused projection.
+
 **Long prompt (3,523 tokens).** Production's first generated text is "And"
 after "The ocean is deep and old.\n\n"; Rust generates "The repetition…".
 Attribution (`1219` unless marked `gdn`):

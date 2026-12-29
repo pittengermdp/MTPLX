@@ -4722,7 +4722,13 @@ and AR moved to a 23-token "edge of every map ever drawn" answer; with
 exactly, and the reverted turbo default (`gdnin2`) matches `gdn`. It is
 therefore opt-in/default off and not a parity fix; its negative result also
 shows Rust's joined in-proj qmm does not reproduce Python's fused `_projection`
-numerics at these widths.
+numerics at these widths. Python's block control (`py_block_inproj_off`) moves
+ocean 21 → 28, leaves autumn 45, and moves the long answer ("…reads like a
+mantra, a tide coming in and receding"), so Python's block prefill does use
+the fused in-proj; the gap is Rust's joined path. With the lane on, whole-prompt
+`rs_block_all` restores autumn 45 but still gives ocean 48; a same-M
+single-layer Python-vs-Rust fixture of the fused projection is the next
+diagnostic.
 
 **Session-bank SSD migration.** `mtplx-bank/src/python` reads and validates
 Python's `manifest.sqlite` + `payload.json` + blobs format 3, converts Qwen4
@@ -4773,7 +4779,9 @@ port and wide-request bank/restore grid; long-prompt parity (remaining gap is
 Python's fused routed gate/up `PAIR` numerics, plus possible HC wide-read and
 rows-gather bits; fold, tile switches and WY-NAX fallback are ruled out) and AR
 parity (fused one-row GDN step active and necessary but not sufficient; fused
-GDN in-proj implemented opt-in and ruled out as a parity fix; fused QSA QKV,
+GDN in-proj implemented opt-in and ruled out as a parity fix — Rust's joined
+qmm does not reproduce Python's fused `_projection` bits, with a row-count/split
+interaction still to pin down in a same-M single-layer fixture; fused QSA QKV,
 fused GDN conv-norm, PLE production bits, MoE pairing/coalesced and the
 context-dependent grouped-MoE gate table remain unported); the autumn
 shared-fusion attribution is not isolated from the other batch prefill lanes,
