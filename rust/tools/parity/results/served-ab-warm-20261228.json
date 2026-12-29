@@ -1,0 +1,445 @@
+{
+ "timestamp": "2026-12-28T23:12:52-0600",
+ "kind": "warm repeat: one unrecorded warm-up request per server before the measured prompts",
+ "rust_commit_at_run": "6de0581c",
+ "rust_binary_mtime": "2026-12-28 23:12:45",
+ "rust_port": 18090,
+ "production_pid": 18677,
+ "production_health": {
+  "model": "qwen4-35b-a3b-optimized-speed",
+  "generation_mode": "block-drafter",
+  "depth": 2,
+  "context_window": 262144,
+  "profile": "turbo",
+  "memory_plan": {
+   "available": true,
+   "usable_bytes": 96636764160,
+   "model_weights_bytes": 25487067249,
+   "kv_bytes_per_token": 20480,
+   "aux_bytes_per_token": 6976,
+   "mtp_history_bytes_per_token": 0,
+   "block_drafter_bytes": 488131072,
+   "bank_idle_max_bytes": 51539607552,
+   "bank_steady_bytes": 51539607552,
+   "runtime_transients_bytes": 3221225472,
+   "bank_floor_bytes": 1073741824,
+   "context_window_fit": 1048576,
+   "context_window_resolved": 262144,
+   "context_machine_bound": false,
+   "context_overcommitted": false
+  },
+  "session_bank": {
+   "max_entries": 48,
+   "max_bytes": 51539607552,
+   "effective_max_bytes": 51539607552,
+   "dynamic_ceiling_bytes": 51539607552,
+   "dynamic_ceiling_errors": 0,
+   "active_pin_ttl_s": 600.0,
+   "entries": 4,
+   "total_nbytes": 1516847408
+  }
+ },
+ "rust_health": {
+  "model": "qwen4-35b-a3b-optimized-speed",
+  "generation_mode": "block-drafter",
+  "depth": 2,
+  "context_window": 262144,
+  "profile": "turbo",
+  "memory_plan": {
+   "available": true,
+   "usable_bytes": 96636764160,
+   "model_weights_bytes": 25487067249,
+   "kv_bytes_per_token": 20480,
+   "aux_bytes_per_token": 6976,
+   "mtp_history_bytes_per_token": 0,
+   "block_drafter_bytes": 488131072,
+   "bank_idle_max_bytes": 51539607552,
+   "bank_steady_bytes": 51539607552,
+   "runtime_transients_bytes": 3221225472,
+   "bank_floor_bytes": 1073741824,
+   "context_window_fit": 1048576,
+   "context_window_resolved": 262144,
+   "context_machine_bound": false,
+   "context_overcommitted": false
+  },
+  "session_bank": {
+   "max_entries": 48,
+   "max_bytes": 51539607552,
+   "effective_max_bytes": 51539607552,
+   "dynamic_ceiling_bytes": 51539607552,
+   "dynamic_ceiling_errors": 0,
+   "active_pin_ttl_s": 600.0,
+   "entries": 0,
+   "total_nbytes": 0
+  }
+ },
+ "requests": [
+  {
+   "name": "arithmetic",
+   "max_tokens": 24,
+   "prompt_chars": 40,
+   "rust": {
+    "status": 200,
+    "elapsed_s": 0.109,
+    "finish_reason": "stop",
+    "content": "391",
+    "usage": {
+     "prompt_tokens": 38,
+     "completion_tokens": 4,
+     "total_tokens": 42,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     }
+    },
+    "timings": {
+     "prompt_n": 38,
+     "predicted_n": 4,
+     "prompt_ms": 83.715,
+     "predicted_ms": 24.427,
+     "prompt_per_second": 453.922,
+     "predicted_per_second": 163.751,
+     "draft_n": 7,
+     "draft_n_accepted": 3
+    },
+    "error": null,
+    "mtplx_stats": {
+     "effective_max_tokens": 24,
+     "remaining_context_tokens": 262106,
+     "effective_temperature": 0.0,
+     "session_cache_hit": false,
+     "cached_tokens": 0,
+     "new_prefill_tokens": 38
+    },
+    "speculation": {
+     "depth": 7,
+     "drafted_tokens": 7,
+     "accepted_drafts": 3,
+     "verify_calls": 1,
+     "verify_width_counts": {
+      "8": 1
+     }
+    }
+   },
+   "python": {
+    "status": 200,
+    "elapsed_s": 0.199,
+    "finish_reason": "stop",
+    "content": "391",
+    "usage": {
+     "prompt_tokens": 38,
+     "completion_tokens": 4,
+     "total_tokens": 42,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     }
+    },
+    "timings": {
+     "prompt_n": 38,
+     "predicted_n": 4,
+     "prompt_ms": 73.593,
+     "predicted_ms": 24.55,
+     "prompt_per_second": 516.353,
+     "predicted_per_second": 162.929,
+     "draft_n": 7,
+     "draft_n_accepted": 4
+    },
+    "error": null,
+    "mtplx_stats": {
+     "effective_max_tokens": 24,
+     "remaining_context_tokens": 262106,
+     "effective_temperature": 0.0,
+     "session_cache_hit": false,
+     "cached_tokens": 0,
+     "new_prefill_tokens": 38,
+     "generation_mode": "block-drafter"
+    }
+   },
+   "compare": {
+    "content_equal": true,
+    "finish_equal": true,
+    "usage_equal": true
+   }
+  },
+  {
+   "name": "ocean_sentence",
+   "max_tokens": 48,
+   "prompt_chars": 35,
+   "rust": {
+    "status": 200,
+    "elapsed_s": 0.352,
+    "finish_reason": "stop",
+    "content": "The ocean breathes in slow, salt-heavy tides, swallowing the light of a thousand drowned suns.",
+    "usage": {
+     "prompt_tokens": 30,
+     "completion_tokens": 23,
+     "total_tokens": 53,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     }
+    },
+    "timings": {
+     "prompt_n": 30,
+     "predicted_n": 23,
+     "prompt_ms": 75.258,
+     "predicted_ms": 275.92,
+     "prompt_per_second": 398.628,
+     "predicted_per_second": 83.357,
+     "draft_n": 84,
+     "draft_n_accepted": 11
+    },
+    "error": null,
+    "mtplx_stats": {
+     "effective_max_tokens": 48,
+     "remaining_context_tokens": 262114,
+     "effective_temperature": 0.0,
+     "session_cache_hit": false,
+     "cached_tokens": 0,
+     "new_prefill_tokens": 30
+    },
+    "speculation": {
+     "depth": 7,
+     "drafted_tokens": 84,
+     "accepted_drafts": 11,
+     "verify_calls": 12,
+     "verify_width_counts": {
+      "8": 12
+     }
+    }
+   },
+   "python": {
+    "status": 200,
+    "elapsed_s": 0.401,
+    "finish_reason": "stop",
+    "content": "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than language.",
+    "usage": {
+     "prompt_tokens": 30,
+     "completion_tokens": 21,
+     "total_tokens": 51,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     }
+    },
+    "timings": {
+     "prompt_n": 30,
+     "predicted_n": 21,
+     "prompt_ms": 74.765,
+     "predicted_ms": 215.119,
+     "prompt_per_second": 401.257,
+     "predicted_per_second": 97.62,
+     "draft_n": 77,
+     "draft_n_accepted": 11
+    },
+    "error": null,
+    "mtplx_stats": {
+     "effective_max_tokens": 48,
+     "remaining_context_tokens": 262114,
+     "effective_temperature": 0.0,
+     "session_cache_hit": false,
+     "cached_tokens": 0,
+     "new_prefill_tokens": 30,
+     "generation_mode": "block-drafter"
+    }
+   },
+   "compare": {
+    "content_equal": false,
+    "finish_equal": true,
+    "usage_equal": false
+   }
+  },
+  {
+   "name": "ocean_sentence_repeat",
+   "max_tokens": 48,
+   "prompt_chars": 35,
+   "rust": {
+    "status": 200,
+    "elapsed_s": 0.272,
+    "finish_reason": "stop",
+    "content": "The ocean breathes in slow, salt-heavy tides, swallowing the light of a thousand drowned suns.",
+    "usage": {
+     "prompt_tokens": 30,
+     "completion_tokens": 23,
+     "total_tokens": 53,
+     "prompt_tokens_details": {
+      "cached_tokens": 29
+     }
+    },
+    "timings": {
+     "prompt_n": 30,
+     "predicted_n": 23,
+     "prompt_ms": 14.238,
+     "predicted_ms": 255.448,
+     "prompt_per_second": 2107.081,
+     "predicted_per_second": 90.038,
+     "draft_n": 84,
+     "draft_n_accepted": 11
+    },
+    "error": null,
+    "mtplx_stats": {
+     "effective_max_tokens": 48,
+     "remaining_context_tokens": 262114,
+     "effective_temperature": 0.0,
+     "session_cache_hit": true,
+     "cached_tokens": 29,
+     "new_prefill_tokens": 1
+    },
+    "speculation": {
+     "depth": 7,
+     "drafted_tokens": 84,
+     "accepted_drafts": 11,
+     "verify_calls": 12,
+     "verify_width_counts": {
+      "8": 12
+     }
+    }
+   },
+   "python": {
+    "status": 200,
+    "elapsed_s": 0.407,
+    "finish_reason": "stop",
+    "content": "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than language.",
+    "usage": {
+     "prompt_tokens": 30,
+     "completion_tokens": 21,
+     "total_tokens": 51,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     }
+    },
+    "timings": {
+     "prompt_n": 30,
+     "predicted_n": 21,
+     "prompt_ms": 74.626,
+     "predicted_ms": 216.794,
+     "prompt_per_second": 402.005,
+     "predicted_per_second": 96.866,
+     "draft_n": 77,
+     "draft_n_accepted": 11
+    },
+    "error": null,
+    "mtplx_stats": {
+     "effective_max_tokens": 48,
+     "remaining_context_tokens": 262114,
+     "effective_temperature": 0.0,
+     "session_cache_hit": false,
+     "cached_tokens": 0,
+     "new_prefill_tokens": 30,
+     "generation_mode": "block-drafter"
+    }
+   },
+   "compare": {
+    "content_equal": false,
+    "finish_equal": true,
+    "usage_equal": false
+   }
+  },
+  {
+   "name": "long_repeat",
+   "max_tokens": 8,
+   "prompt_chars": 31582,
+   "rust": {
+    "status": 200,
+    "elapsed_s": 1.211,
+    "finish_reason": "stop",
+    "content": "dog",
+    "usage": {
+     "prompt_tokens": 7041,
+     "completion_tokens": 2,
+     "total_tokens": 7043,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     }
+    },
+    "timings": {
+     "prompt_n": 7041,
+     "predicted_n": 2,
+     "prompt_ms": 1182.888,
+     "predicted_ms": 23.602,
+     "prompt_per_second": 5952.381,
+     "predicted_per_second": 84.737,
+     "draft_n": 7,
+     "draft_n_accepted": 1
+    },
+    "error": null,
+    "mtplx_stats": {
+     "effective_max_tokens": 8,
+     "remaining_context_tokens": 255103,
+     "effective_temperature": 0.0,
+     "session_cache_hit": false,
+     "cached_tokens": 0,
+     "new_prefill_tokens": 7041
+    },
+    "speculation": {
+     "depth": 7,
+     "drafted_tokens": 7,
+     "accepted_drafts": 1,
+     "verify_calls": 1,
+     "verify_width_counts": {
+      "8": 1
+     }
+    }
+   },
+   "python": {
+    "status": 200,
+    "elapsed_s": 1.43,
+    "finish_reason": "stop",
+    "content": "dog",
+    "usage": {
+     "prompt_tokens": 7041,
+     "completion_tokens": 2,
+     "total_tokens": 7043,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     }
+    },
+    "timings": {
+     "prompt_n": 7041,
+     "predicted_n": 2,
+     "prompt_ms": 1142.019,
+     "predicted_ms": 27.53,
+     "prompt_per_second": 6165.397,
+     "predicted_per_second": 72.648,
+     "draft_n": 7,
+     "draft_n_accepted": 2
+    },
+    "error": null,
+    "mtplx_stats": {
+     "effective_max_tokens": 8,
+     "remaining_context_tokens": 255103,
+     "effective_temperature": 0.0,
+     "session_cache_hit": false,
+     "cached_tokens": 0,
+     "new_prefill_tokens": 7041,
+     "generation_mode": "block-drafter"
+    }
+   },
+   "compare": {
+    "content_equal": true,
+    "finish_equal": true,
+    "usage_equal": true
+   }
+  }
+ ],
+ "stream": {
+  "rust": {
+   "status": 200,
+   "latency_s": 0.11,
+   "events": 12,
+   "content": "1, 2, 3, 4, 5",
+   "error": null
+  },
+  "python": {
+   "status": 200,
+   "latency_s": 0.273,
+   "events": 7,
+   "content": "1, 2, 3, 4, 5",
+   "error": null
+  }
+ },
+ "notes": [
+  "Both models were resident during the run; timings are indicative, not a quiet single-model A/B.",
+  "Warm-up: one \"Say hello.\" request per server before the recorded prompts (Rust 0.181 s, Python 0.354 s wall).",
+  "The ocean prompt was run twice; each server repeated its own answer deterministically.",
+  "The second ocean request restored 29 cached prompt tokens on Rust (bank inference without a session header) and 0 on Python.",
+  "The Rust server was built from current HEAD 06ae8df4, launched with the production-equivalent block-drafter width 8, MTP depth 2, turbo profile, context window 262144, SSD cache off."
+ ]
+}

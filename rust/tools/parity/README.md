@@ -4247,3 +4247,38 @@ Next for this validation: repeat with a warm-up request and the current HEAD
 binary, repeat the diverging prompt and bisect production lane switches
 (starting with compiled/native verify) to find what moves the greedy branch.
 The served comparison is therefore started but not yet complete.
+
+### Warm served repeat (2026-12-28, 23:12 CST)
+
+A second queued run at current HEAD `06ae8df4` added one unrecorded
+"Say hello." warm-up request per server and repeated the ocean prompt. The
+production and Rust health/plan/bank values still matched. Results are in
+[`results/served-ab-warm-20261228.json`](results/served-ab-warm-20261228.json).
+
+- The arithmetic (`391`) and 7,041-token (`dog`) greedy answers matched again
+  exactly (content, usage, finish reason).
+- The ocean prompt diverged again after the shared "The ocean breathes in
+  slow, salt-heavy " prefix: Rust gave the 23-token "tides, swallowing the
+  light of a thousand drowned suns." answer and Python the 21-token
+  "rhythms, its vastness holding secrets older than language." answer. Each
+  server repeated its own answer on the second attempt, so the branch
+  difference is deterministic, not sampling noise.
+- The streamed counting answer matched ("1, 2, 3, 4, 5"); Rust sent 12 SSE
+  events and Python 7.
+- Warm timings were close. Arithmetic: prefill 83.7 ms Rust vs 73.6 ms
+  Python, decode 24.4 vs 24.6 ms, wall 0.109 vs 0.199 s. Ocean: prefill 75.3
+  vs 74.8 ms, decode 275.9 vs 215.1 ms (83.4 vs 97.6 tok/s), wall 0.352 vs
+  0.401 s. Long repeat: prefill 1,182.9 vs 1,142.0 ms, decode 23.6 vs
+  27.5 ms, wall 1.211 vs 1.430 s. Stream: 0.110 vs 0.273 s. These remain
+  two-models-resident measurements, not a quiet single-model benchmark.
+- The repeated ocean request restored 29 cached prompt tokens on Rust (the
+  bank inferred the session without a session header) and 0 on Python; the
+  repeated-prompt prefill difference (14.2 ms vs 74.6 ms) follows from that
+  and should be checked as a session-inference parity question of its own.
+
+The served validation now has a reproduced quality finding to chase:
+production's greedy branch on the creative prompt differs from the port's
+while arithmetic, the long prompt and streaming match. The next step is a
+controlled production lane ablation (compiled/native verify first, then the
+other turbo-profile kernels) on that prompt, and a repeat after aligning the
+port's lane math.
